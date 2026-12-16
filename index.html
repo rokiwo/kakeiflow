@@ -3117,7 +3117,9 @@ details.kf-details[open] summary::after {
       fromAccountId: '',
       toAccountId: '',
       date: CardBilling.todayYMD(),
-      description: ''
+      description: '',
+      linkedReserveId: '',
+      linkedReserveTouched: false
     },
     modal: null, // { type: string, data?: any }
     showExitConfirm: false,
@@ -3348,6 +3350,23 @@ details.kf-details[open] summary::after {
   function getCategoryIcon(catName) {
     const found = (state.store.categoryGroups || []).find(function (c) { return c.name === catName; });
     return found ? found.icon : '📝';
+  }
+
+  function findAutoMatchingReserve(category, subCategory, description) {
+    const reserves = (state.store.accounts || []).filter(function (a) {
+      return a.type === 'reserve' && !StoreAPI.isExternalInvestmentReserve(a.id);
+    });
+    const hay = ((subCategory || '') + ' ' + (description || '')).toLowerCase();
+    for (let i = 0; i < reserves.length; i++) {
+      const r = reserves[i];
+      const matchCat = (r.autoMatchCategory || '').trim();
+      const matchKw = (r.autoMatchKeyword || '').trim().toLowerCase();
+      if (!matchCat && !matchKw) continue;
+      const catOk = !matchCat || matchCat === category;
+      const kwOk = !matchKw || hay.includes(matchKw);
+      if (catOk && kwOk) return r;
+    }
+    return null;
   }
 
   function getDefaultFromAccountId() {
@@ -3928,7 +3947,7 @@ details.kf-details[open] summary::after {
 
         // Optional Subcategory (tucked inside details)
         (activeCat && activeCat.subCategories && activeCat.subCategories.length > 0
-          ? '<details class="kf-details" style="margin-bottom:14px;">' +
+          ? '<details class="kf-details" style="margin-bottom:12px;">' +
               '<summary>詳細項目（任意）' + (f.subCategory ? '：' + esc(f.subCategory) : '') + '</summary>' +
               '<div class="kf-acc-pills kf-mt-8">' +
                 activeCat.subCategories.map(function (sc) {
@@ -3936,6 +3955,38 @@ details.kf-details[open] summary::after {
                 }).join('') +
               '</div>' +
             '</details>'
+          : '') +
+
+        // Auto-matching Reserve Deduction (e.g., ガソリン -> ガソリン積立 + クレカ払い連動!)
+        (f.type === 'expense'
+          ? (function () {
+              const selFrom = getAccountById(f.fromAccountId);
+              if (selFrom && selFrom.type === 'reserve') return '';
+              const reserves = accounts.filter(function (a) {
+                return a.type === 'reserve' && !StoreAPI.isExternalInvestmentReserve(a.id);
+              });
+              if (reserves.length === 0) return '';
+              const matched = findAutoMatchingReserve(f.category, f.subCategory, f.description);
+              const activeResId = f.linkedReserveTouched ? f.linkedReserveId : (matched ? matched.id : '');
+              const isAuto = !f.linkedReserveTouched && Boolean(matched);
+              return (
+                '<div class="kf-field" style="background:' + (activeResId ? 'var(--emerald-soft)' : 'var(--surface-soft)') + ';border:1px solid ' + (activeResId ? '#A7F3D0' : 'var(--border)') + ';border-radius:13px;padding:10px 12px;margin-bottom:14px;">' +
+                  '<label for="kf-in-linked-reserve" style="display:flex;align-items:center;justify-content:space-between;gap:6px;">' +
+                    '<span>🐖 積立口座からも連動して減らす</span>' +
+                    (isAuto ? '<span class="kf-badge kf-badge-emerald">✨ 自動反映</span>' : '') +
+                  '</label>' +
+                  '<select id="kf-in-linked-reserve" class="kf-select" style="min-height:38px;padding:6px 10px;font-size:13.5px;">' +
+                    '<option value="">連動しない（通常の支出）</option>' +
+                    reserves.map(function (r) {
+                      return '<option value="' + esc(r.id) + '" ' + (activeResId === r.id ? 'selected' : '') + '>' + esc(r.icon + ' ' + r.name) + '（残高 ' + yen(r.balance) + '）</option>';
+                    }).join('') +
+                  '</select>' +
+                  (activeResId && selFrom && selFrom.type === 'credit_card'
+                    ? '<div class="kf-row-sub" style="white-space:normal;">積立から減らし、💳 ' + esc(selFrom.name) + ' の請求額に加算（銀行からは引落日に1回だけ引落）</div>'
+                    : '') +
+                '</div>'
+              );
+            })()
           : '') +
 
         '<button type="submit" class="kf-btn kf-btn-primary kf-btn-block" style="font-size:15px;">✓ 記帳する</button>' +
@@ -4138,7 +4189,7 @@ details.kf-details[open] summary::after {
               '<button type="button" class="kf-btn kf-btn-soft kf-btn-sm" data-action="open-card-modal" data-cardid="' + esc(card.id) + '">金額・設定</button>' +
             '</div>' +
 
-            '<div class="kf-cc-split">' +
+            '<div class="kf-cc-split" data-action="open-card-modal" data-cardid="' + esc(card.id) + '" style="cursor:pointer;">' +
               '<div class="kf-cc-box billed">' +
                 '<div class="kf-cc-box-label">次回引き落とし（確定分）</div>' +
                 '<div class="kf-cc-box-val num text-orange">' + yen(s.closedTotalAmount) + '</div>' +
@@ -4544,12 +4595,15 @@ details.kf-details[open] summary::after {
       const presets = accType === 'bank'
         ? ['みなと銀行', 'JAバンク', '三井住友銀行', '楽天銀行', '住信SBIネット銀行', 'ゆうちょ銀行']
         : accType === 'reserve'
-          ? ['旅行積立', '家電積立', '特別費積立', '教育資金']
+          ? ['ガソリン積立', '旅行積立', '家電積立', '特別費積立', '教育資金']
           : ['現金', 'PayPay', '楽天ペイ', 'Suica'];
       const banks = (state.store.accounts || []).filter(function (a) { return a.type === 'bank'; });
       const cards = (state.store.accounts || []).filter(function (a) { return a.type === 'credit_card'; });
+      const expCats = (state.store.categoryGroups || []).filter(function (c) { return c.type !== 'income'; });
       const curLinkedBank = existing ? (existing.linkedBankAccountId || '') : (banks[0] ? banks[0].id : '');
       const curDeductOnDeposit = existing ? Boolean(existing.deductBankOnDeposit) : false;
+      const curAutoCat = existing ? (existing.autoMatchCategory || '') : '';
+      const curAutoKw = existing ? (existing.autoMatchKeyword || '') : '';
 
       content =
         '<form id="kf-modal-account-form">' +
@@ -4591,6 +4645,24 @@ details.kf-details[open] summary::after {
               '</div>' +
               '<div class="kf-row-sub" style="margin-bottom:10px;white-space:normal;line-height:1.45;">' +
                 '💡 <strong>銀行</strong>を選ぶと使用時に銀行から即引落。<strong>クレカ</strong>を選ぶと使用時にカード利用額へ加算され、カード引落日に銀行から1回だけ落ちます。' +
+              '</div>' +
+              '<div style="background:var(--surface-soft);border:1px solid var(--border);border-radius:12px;padding:10px 12px;margin-bottom:10px;">' +
+                '<div style="font-size:12px;font-weight:900;color:var(--navy);margin-bottom:6px;">✨ 記帳時に自動でこの積立から減らす設定（任意）</div>' +
+                '<div class="kf-grid-2">' +
+                  '<div class="kf-field" style="margin:0;">' +
+                    '<label>対象カテゴリ</label>' +
+                    '<select name="autoMatchCategory" class="kf-select" style="min-height:38px;padding:6px 8px;font-size:13px;">' +
+                      '<option value="">指定なし</option>' +
+                      expCats.map(function (c) {
+                        return '<option value="' + esc(c.name) + '" ' + (curAutoCat === c.name ? 'selected' : '') + '>' + esc(c.icon + ' ' + c.name) + '</option>';
+                      }).join('') +
+                    '</select>' +
+                  '</div>' +
+                  '<div class="kf-field" style="margin:0;">' +
+                    '<label>キーワード（例: ガソリン）</label>' +
+                    '<input type="text" name="autoMatchKeyword" class="kf-input" style="min-height:38px;padding:6px 8px;font-size:13px;" placeholder="例: ガソリン" value="' + esc(curAutoKw) + '"/>' +
+                  '</div>' +
+                '</div>' +
               '</div>' +
               '<details class="kf-details" style="margin-bottom:12px;">' +
                 '<summary>詳細設定（通常は変更不要）</summary>' +
@@ -4769,11 +4841,35 @@ details.kf-details[open] summary::after {
       const curBank = existing ? existing.linkedBankAccountId : (banks[0] ? banks[0].id : '');
       const todayStr = CardBilling.todayYMD();
       const existingSummary = existing ? CardBilling.getCardSummary(existing, state.store.transactions, todayStr) : null;
-      const canEditClosed = !existing || (existingSummary && (existingSummary.closedTotalAmount > 0 || existingSummary.lastClosedCycle.paymentDate > todayStr));
+      const hasPendingClosed = Boolean(
+        existingSummary &&
+        (existingSummary.closedTotalAmount > 0 || existingSummary.lastClosedCycle.paymentDate > todayStr)
+      );
 
       content =
         '<form id="kf-modal-card-form">' +
           '<input type="hidden" name="id" value="' + esc(existing ? existing.id : '') + '"/>' +
+          (existing
+            ? '<div style="background:var(--orange-soft);border:1.5px solid #FED7AA;border-radius:13px;padding:12px;margin-bottom:14px;">' +
+                '<div style="font-size:12.5px;font-weight:900;color:var(--navy);margin-bottom:8px;">✏️ 引き落とし前の使用額を編集</div>' +
+                (hasPendingClosed
+                  ? '<div class="kf-grid-2">' +
+                      '<div class="kf-field" style="margin:0;">' +
+                        '<label>次回確定分（' + esc(fmtDateShort(existingSummary.nextPaymentDate)) + '引落）</label>' +
+                        '<input type="number" inputmode="numeric" id="kf-card-edit-closed" name="editClosed" class="kf-input num" min="0" value="' + esc(existingSummary.closedTotalAmount) + '"/>' +
+                      '</div>' +
+                      '<div class="kf-field" style="margin:0;">' +
+                        '<label>締め日以降（' + esc(fmtDateShort(existingSummary.currentOpenCycle.closingDate)) + '締め）</label>' +
+                        '<input type="number" inputmode="numeric" id="kf-card-edit-post" name="editPost" class="kf-input num" min="0" value="' + esc(existingSummary.postClosingAmount) + '"/>' +
+                      '</div>' +
+                    '</div>'
+                  : '<div class="kf-field" style="margin:0;">' +
+                      '<label>現在の使用額（' + esc(fmtDateShort(existingSummary.currentOpenCycle.closingDate)) + '締め → ' + esc(fmtDateShort(existingSummary.currentOpenCycle.paymentDate)) + '引落）</label>' +
+                      '<input type="number" inputmode="numeric" id="kf-card-edit-post" name="editPost" class="kf-input num" min="0" value="' + esc(existingSummary.postClosingAmount) + '"/>' +
+                    '</div>') +
+                '<div class="kf-row-sub kf-mt-8" style="white-space:normal;">金額を書き換えて下の「保存する」を押すと即反映されます。</div>' +
+              '</div>'
+            : '') +
           (!existing
             ? '<div class="kf-flex-gap" style="margin-bottom:10px;">' +
                 presets.map(function (p) {
@@ -4813,24 +4909,8 @@ details.kf-details[open] summary::after {
             '<label>引き落とし日</label>' +
             '<select name="paymentDay" class="kf-select">' + dayOptions(curPay) + '</select>' +
           '</div>' +
-          (existing
-            ? '<div style="background:var(--surface-soft);border:1px solid var(--border);border-radius:13px;padding:12px;margin-bottom:12px;">' +
-                '<div style="font-size:12px;font-weight:900;color:var(--navy);margin-bottom:8px;">✏️ 引き落とし前の金額を編集</div>' +
-                '<div class="kf-grid-2">' +
-                  '<div class="kf-field" style="margin:0;">' +
-                    '<label>次回確定分（' + esc(fmtDateShort(existingSummary.nextPaymentDate)) + '引落）</label>' +
-                    '<input type="number" inputmode="numeric" name="editClosed" class="kf-input num" min="0" value="' + esc(existingSummary.closedTotalAmount) + '" ' + (canEditClosed ? '' : 'disabled') + '/>' +
-                  '</div>' +
-                  '<div class="kf-field" style="margin:0;">' +
-                    '<label>締め日以降（' + esc(fmtDateShort(existingSummary.currentOpenCycle.closingDate)) + '締め）</label>' +
-                    '<input type="number" inputmode="numeric" name="editPost" class="kf-input num" min="0" value="' + esc(existingSummary.postClosingAmount) + '"/>' +
-                  '</div>' +
-                '</div>' +
-                (!canEditClosed
-                  ? '<div class="kf-row-sub kf-mt-8" style="white-space:normal;">※ 今月の引き落とし日を過ぎているため、これからの利用額は「締め日以降」側に入ります。</div>'
-                  : '<div class="kf-row-sub kf-mt-8" style="white-space:normal;">※ ポイント利用や明細ズレがある場合、引き落とし前の金額を直接修正できます。</div>') +
-              '</div>'
-            : '<details class="kf-details" style="margin-bottom:12px;">' +
+          (!existing
+            ? '<details class="kf-details" style="margin-bottom:12px;">' +
                 '<summary>初期利用額を入力する（任意）</summary>' +
                 '<div class="kf-grid-2 kf-mt-8">' +
                   '<div class="kf-field" style="margin:0;">' +
@@ -4842,7 +4922,8 @@ details.kf-details[open] summary::after {
                     '<input type="number" inputmode="numeric" name="initialPost" class="kf-input num" value="0"/>' +
                   '</div>' +
                 '</div>' +
-              '</details>') +
+              '</details>'
+            : '') +
           '<div class="kf-row-sub" style="margin-bottom:12px;">※ 引き落とし日になると、登録口座から<strong>締め日までの累計加算分のみ</strong>を自動引き落とし＆リセットします。</div>' +
           '<div class="kf-flex-gap">' +
             '<button type="submit" class="kf-btn kf-btn-primary" style="flex:1;">保存する</button>' +
@@ -5343,7 +5424,25 @@ details.kf-details[open] summary::after {
     const dateEl = document.getElementById('kf-in-date');
     if (dateEl) dateEl.onchange = function (e) { state.inputForm.date = e.target.value; };
     const descEl = document.getElementById('kf-in-desc');
-    if (descEl) descEl.oninput = function (e) { state.inputForm.description = e.target.value; };
+    if (descEl) {
+      descEl.oninput = function (e) {
+        state.inputForm.description = e.target.value;
+        // Dynamically refresh auto-matched reserve dropdown without losing focus
+        const resSel = document.getElementById('kf-in-linked-reserve');
+        if (resSel && !state.inputForm.linkedReserveTouched) {
+          const matched = findAutoMatchingReserve(state.inputForm.category, state.inputForm.subCategory, state.inputForm.description);
+          resSel.value = matched ? matched.id : '';
+        }
+      };
+    }
+    const linkedResSel = document.getElementById('kf-in-linked-reserve');
+    if (linkedResSel) {
+      linkedResSel.onchange = function (e) {
+        state.inputForm.linkedReserveId = e.target.value;
+        state.inputForm.linkedReserveTouched = true;
+        render();
+      };
+    }
     const fromSel = document.getElementById('kf-in-from-sel');
     if (fromSel) fromSel.onchange = function (e) { state.inputForm.fromAccountId = e.target.value; };
     const toSel = document.getElementById('kf-in-to-sel');
@@ -5501,10 +5600,12 @@ details.kf-details[open] summary::after {
     } else if (action === 'set-input-cat') {
       state.inputForm.category = btn.getAttribute('data-cat');
       state.inputForm.subCategory = '';
+      state.inputForm.linkedReserveTouched = false;
       render();
     } else if (action === 'set-input-sub') {
       const sub = btn.getAttribute('data-sub');
       state.inputForm.subCategory = state.inputForm.subCategory === sub ? '' : sub;
+      state.inputForm.linkedReserveTouched = false;
       render();
     } else if (action === 'set-input-from') {
       state.inputForm.fromAccountId = btn.getAttribute('data-id');
@@ -5733,19 +5834,34 @@ details.kf-details[open] summary::after {
         return;
       }
       const fromAccObj = f.type === 'expense' ? getAccountById(f.fromAccountId) : null;
-      const reserveLinkedBank =
-        fromAccObj && fromAccObj.type === 'reserve' && !StoreAPI.isExternalInvestmentReserve(fromAccObj.id)
-          ? (fromAccObj.linkedBankAccountId || '')
-          : undefined;
+      const autoMatchedRes = (f.type === 'expense' && !(fromAccObj && fromAccObj.type === 'reserve'))
+        ? findAutoMatchingReserve(f.category, f.subCategory, f.description)
+        : null;
+      const chosenLinkedResId = (f.type === 'expense' && !(fromAccObj && fromAccObj.type === 'reserve'))
+        ? (f.linkedReserveTouched ? f.linkedReserveId : (autoMatchedRes ? autoMatchedRes.id : ''))
+        : '';
+
+      let finalFromId = f.type === 'income' ? undefined : f.fromAccountId;
+      let reserveLinkedTarget = undefined;
+
+      if (f.type === 'expense') {
+        if (chosenLinkedResId) {
+          // User paid with Card/Bank/Cash AND linked a reserve -> reserve decreases AND card/bank linked!
+          finalFromId = chosenLinkedResId;
+          reserveLinkedTarget = f.fromAccountId || '';
+        } else if (fromAccObj && fromAccObj.type === 'reserve' && !StoreAPI.isExternalInvestmentReserve(fromAccObj.id)) {
+          reserveLinkedTarget = fromAccObj.linkedBankAccountId || '';
+        }
+      }
 
       const tx = {
         id: 'tx-man-' + Date.now(),
         type: f.type,
         date: f.date || CardBilling.todayYMD(),
         amount: amt,
-        fromAccountId: f.type === 'income' ? undefined : f.fromAccountId,
+        fromAccountId: finalFromId,
         toAccountId: f.type === 'expense' ? undefined : f.toAccountId,
-        linkedBankAccountId: reserveLinkedBank,
+        linkedBankAccountId: reserveLinkedTarget,
         category: f.type === 'transfer' ? '振替・資金移動' : f.category,
         subCategory: f.subCategory || '',
         description: (f.description || '').trim() || (f.type === 'transfer' ? '振替' : f.category),
@@ -5764,13 +5880,20 @@ details.kf-details[open] summary::after {
       state.inputForm.amount = '';
       state.inputForm.description = '';
       state.inputForm.subCategory = '';
+      state.inputForm.linkedReserveId = '';
+      state.inputForm.linkedReserveTouched = false;
       state.selectedMonth = tx.date.slice(0, 7);
       state.activeTab = 'home';
 
       let msg = yen(amt) + ' を記帳しました';
-      if (reserveLinkedBank) {
-        const lb = getAccountById(reserveLinkedBank);
-        msg += '（' + (lb ? lb.name : '連動銀行') + 'からも連動引落）';
+      if (reserveLinkedTarget) {
+        const lb = getAccountById(reserveLinkedTarget);
+        const resAcc = getAccountById(finalFromId);
+        if (lb && lb.type === 'credit_card') {
+          msg = (resAcc ? resAcc.name + 'から減算＆' : '') + lb.name + 'に加算しました（' + yen(amt) + '）';
+        } else if (lb) {
+          msg += '（' + lb.name + 'からも連動引落）';
+        }
       } else if (cardRes.settlements.length > 0) {
         msg += '（カード引落も自動反映）';
       }
@@ -5790,7 +5913,9 @@ details.kf-details[open] summary::after {
       const reservePatch = type === 'reserve'
         ? {
             linkedBankAccountId: String(fd.get('linkedBankAccountId') || ''),
-            deductBankOnDeposit: fd.get('deductBankOnDeposit') === 'on'
+            deductBankOnDeposit: fd.get('deductBankOnDeposit') === 'on',
+            autoMatchCategory: String(fd.get('autoMatchCategory') || '').trim(),
+            autoMatchKeyword: String(fd.get('autoMatchKeyword') || '').trim()
           }
         : {};
 
