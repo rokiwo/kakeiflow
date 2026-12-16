@@ -46,6 +46,9 @@
 html, body {
   margin: 0;
   padding: 0;
+  width: 100%;
+  max-width: 100%;
+  overflow-x: hidden;
   background: var(--bg);
   color: var(--text);
   font-family: -apple-system, BlinkMacSystemFont, "Hiragino Kaku Gothic ProN", "Hiragino Sans", "Yu Gothic UI", "Meiryo", sans-serif;
@@ -57,6 +60,8 @@ html, body {
 button, input, select, textarea {
   font-family: inherit;
   font-size: inherit;
+  max-width: 100%;
+  min-width: 0;
 }
 
 .num {
@@ -66,11 +71,13 @@ button, input, select, textarea {
 
 /* App Shell */
 .kf-shell {
+  width: 100%;
   max-width: 560px;
   margin: 0 auto;
   min-height: 100dvh;
   display: flex;
   flex-direction: column;
+  overflow-x: clip;
   padding-bottom: calc(var(--nav-h) + 20px + env(safe-area-inset-bottom, 0px));
 }
 
@@ -153,29 +160,39 @@ button, input, select, textarea {
 
 /* Main Content */
 .kf-main {
-  padding: 14px 14px 16px;
+  width: 100%;
+  min-width: 0;
+  padding: 12px 12px 16px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
   flex: 1;
 }
 
 /* Cards */
 .kf-card {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
-  padding: 16px;
+  padding: 14px;
   box-shadow: var(--shadow-card);
+  overflow: hidden;
 }
 
 .kf-card-hero {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
   background: linear-gradient(145deg, #1B2B48 0%, #243A61 100%);
   color: #FFFFFF;
   border: none;
   border-radius: var(--radius-lg);
-  padding: 18px 18px 16px;
+  padding: 16px;
   box-shadow: 0 10px 26px rgba(27, 43, 72, 0.22);
+  overflow: hidden;
 }
 
 .kf-hero-label {
@@ -196,7 +213,7 @@ button, input, select, textarea {
 
 .kf-hero-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
   margin-top: 14px;
   padding-top: 12px;
@@ -222,6 +239,9 @@ button, input, select, textarea {
   justify-content: space-between;
   gap: 8px;
   margin-bottom: 10px;
+  min-width: 0;
+  max-width: 100%;
+  flex-wrap: wrap;
 }
 
 .kf-sec-title {
@@ -231,6 +251,8 @@ button, input, select, textarea {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
 }
 
 .kf-link-btn {
@@ -295,7 +317,9 @@ button, input, select, textarea {
 .kf-segment {
   display: grid;
   grid-auto-flow: column;
-  grid-auto-columns: 1fr;
+  grid-auto-columns: minmax(0, 1fr);
+  width: 100%;
+  max-width: 100%;
   background: #E9EEF5;
   padding: 4px;
   border-radius: 14px;
@@ -303,15 +327,18 @@ button, input, select, textarea {
 }
 
 .kf-segment button {
+  min-width: 0;
   border: none;
   background: transparent;
-  padding: 9px 6px;
+  padding: 8px 4px;
   border-radius: 10px;
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 800;
+  line-height: 1.25;
   color: var(--text-sub);
   cursor: pointer;
   transition: all 0.16s ease;
+  word-break: keep-all;
 }
 
 .kf-segment button.active {
@@ -325,13 +352,17 @@ button, input, select, textarea {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 5px;
   min-height: 44px;
-  padding: 10px 16px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 9px 12px;
   border-radius: 12px;
   border: none;
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 800;
+  line-height: 1.25;
+  text-align: center;
   cursor: pointer;
   transition: transform 0.1s ease, background 0.15s ease;
 }
@@ -410,6 +441,9 @@ button, input, select, textarea {
   transition: background 0.12s ease;
   text-align: left;
   width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .kf-row:active {
@@ -465,14 +499,18 @@ button, input, select, textarea {
 
 /* Credit Card Showcase Card */
 .kf-cc-card {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
-  padding: 15px;
+  padding: 14px;
   box-shadow: var(--shadow-card);
   display: flex;
   flex-direction: column;
   gap: 12px;
+  overflow: hidden;
 }
 
 .kf-cc-head {
@@ -491,12 +529,13 @@ button, input, select, textarea {
 
 .kf-cc-split {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
 }
 
 .kf-cc-box {
-  padding: 11px 12px;
+  min-width: 0;
+  padding: 11px 10px;
   border-radius: 12px;
   border: 1px solid var(--border);
 }
@@ -532,12 +571,13 @@ button, input, select, textarea {
 /* Investment Cards (NISA / iDeCo) */
 .kf-inv-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
 }
 
 .kf-inv-box {
-  padding: 12px;
+  min-width: 0;
+  padding: 11px;
   border-radius: 13px;
   background: var(--surface-soft);
   border: 1px solid var(--border);
@@ -569,10 +609,14 @@ button, input, select, textarea {
 /* Chart */
 .kf-chip-row {
   display: flex;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
   gap: 6px;
   overflow-x: auto;
   padding-bottom: 4px;
   scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
 }
 
 .kf-chip-row::-webkit-scrollbar { display: none; }
@@ -664,16 +708,22 @@ button, input, select, textarea {
   flex-direction: column;
   gap: 5px;
   margin-bottom: 12px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .kf-field label {
   font-size: 12px;
   font-weight: 800;
   color: var(--text-sub);
+  word-break: break-word;
 }
 
 .kf-input, .kf-select {
+  display: block;
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
   min-height: 44px;
   padding: 10px 12px;
   border-radius: 12px;
@@ -684,6 +734,7 @@ button, input, select, textarea {
   font-weight: 700;
   outline: none;
   transition: border-color 0.15s ease;
+  text-overflow: ellipsis;
 }
 
 .kf-input:focus, .kf-select:focus {
@@ -725,7 +776,7 @@ button, input, select, textarea {
 /* Category & Account Picker Grids */
 .kf-cat-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 7px;
 }
 
@@ -781,6 +832,10 @@ button, input, select, textarea {
 
 /* Collapsible details (hides secondary complexity cleanly) */
 details.kf-details {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
   background: var(--surface-soft);
   border: 1px solid var(--border);
   border-radius: 13px;
@@ -959,13 +1014,20 @@ details.kf-details[open] summary::after {
 
 .kf-modal {
   width: 100%;
-  max-width: 520px;
+  max-width: min(520px, 100vw);
   max-height: 92dvh;
   background: var(--surface);
   border-radius: 22px 22px 0 0;
-  padding: 18px 18px calc(32px + env(safe-area-inset-bottom, 0px));
+  padding: 18px 16px calc(32px + env(safe-area-inset-bottom, 0px));
   overflow-y: auto;
+  overflow-x: hidden;
   box-shadow: var(--shadow-float);
+}
+
+.kf-modal form {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
 }
 
 @media (min-width: 560px) {
@@ -979,18 +1041,23 @@ details.kf-details[open] summary::after {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 10px;
   margin-bottom: 14px;
+  min-width: 0;
 }
 
 .kf-modal-title {
-  font-size: 16px;
+  font-size: 15.5px;
   font-weight: 900;
   color: var(--navy);
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .kf-modal-close {
   width: 34px;
   height: 34px;
+  flex-shrink: 0;
   border-radius: 999px;
   border: none;
   background: var(--surface-soft);
@@ -998,6 +1065,20 @@ details.kf-details[open] summary::after {
   font-size: 16px;
   font-weight: 800;
   cursor: pointer;
+}
+
+@media (max-width: 420px) {
+  .kf-input, .kf-select {
+    padding: 9px 10px;
+    font-size: 14px;
+  }
+  .kf-btn {
+    padding: 9px 10px;
+    font-size: 12.5px;
+  }
+  .kf-inv-val {
+    font-size: 17px;
+  }
 }
 
 /* Toast Notification */
@@ -1024,9 +1105,9 @@ details.kf-details[open] summary::after {
 }
 
 /* Utility Helpers */
-.kf-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-.kf-flex-between { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.kf-flex-gap { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.kf-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; width: 100%; max-width: 100%; }
+.kf-flex-between { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; max-width: 100%; }
+.kf-flex-gap { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; max-width: 100%; }
 .kf-mt-8 { margin-top: 8px; }
 .kf-mt-12 { margin-top: 12px; }
 .kf-empty {

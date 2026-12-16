@@ -1007,8 +1007,8 @@
           '</div>' +
         '</div>' +
         '<div class="kf-grid-2 kf-mt-12">' +
-          '<button type="button" class="kf-btn kf-btn-indigo" data-action="open-friday-modal">📅 金曜の現在額を記録</button>' +
-          '<button type="button" class="kf-btn kf-btn-outline" data-action="open-inv-account-modal" data-group="nisa">＋ NISA・iDeCo追加</button>' +
+          '<button type="button" class="kf-btn kf-btn-indigo" data-action="open-friday-modal">📅 金曜の金額記録</button>' +
+          '<button type="button" class="kf-btn kf-btn-outline" data-action="open-inv-account-modal" data-group="nisa">＋ 口座を追加</button>' +
         '</div>' +
         '<div class="kf-row-sub kf-mt-8" style="white-space:normal;line-height:1.45;">' +
           '💡 <strong>使い方</strong>：下の各口座をタップして「今の累計元本・年数」を最初だけ登録（以降は毎月の固定費引落日に自動加算）。毎週金曜日は上のボタンから<strong>NISA・iDeCoそれぞれの現在額（評価額）</strong>を入力するとチャートが育ちます。' +
