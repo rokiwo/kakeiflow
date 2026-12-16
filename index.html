@@ -1575,8 +1575,8 @@ details.kf-details[open] summary::after {
       group: group,
       mode: mode,
       linkedRuleId: (raw && raw.linkedRuleId) || '',
-      pastMonthsOffset: Math.max(0, Math.round(Number(raw && raw.pastMonthsOffset) || 0)),
-      pastPrincipalOffset: Math.max(0, Math.round(Number(raw && raw.pastPrincipalOffset) || 0)),
+      pastMonthsOffset: Math.round(Number(raw && raw.pastMonthsOffset) || 0),
+      pastPrincipalOffset: Math.round(Number(raw && raw.pastPrincipalOffset) || 0),
       color: (raw && raw.color) || (group === 'ideco' ? '#059669' : palette[(fallbackIdx || 0) % palette.length]),
       icon: (raw && raw.icon) || (group === 'ideco' ? '🛡️' : (mode === 'lump' ? '💎' : '📈'))
     };
@@ -1673,8 +1673,8 @@ details.kf-details[open] summary::after {
       const executedPrincipal = linkedTxs.reduce(function (s, t) { return s + (Number(t.amount) || 0); }, 0);
       const monthlyAmount = rule ? (Number(rule.amount) || 0) : 0;
 
-      const monthsCount = acc.pastMonthsOffset + executedMonths;
-      const principal = acc.pastPrincipalOffset + executedPrincipal;
+      const monthsCount = Math.max(0, acc.pastMonthsOffset + executedMonths);
+      const principal = Math.max(0, acc.pastPrincipalOffset + executedPrincipal);
       const value = latest ? getSnapshotValueForAccount(latest, acc) : principal;
       const prevValue = prev ? getSnapshotValueForAccount(prev, acc) : null;
       const wow = prevValue !== null ? value - prevValue : null;
@@ -1684,6 +1684,7 @@ details.kf-details[open] summary::after {
         rule: rule,
         monthlyAmount: monthlyAmount,
         executedMonths: executedMonths,
+        executedPrincipal: executedPrincipal,
         monthsCount: monthsCount,
         durationLabel: formatMonthsDuration(monthsCount),
         principal: principal,
@@ -1971,6 +1972,22 @@ details.kf-details[open] summary::after {
     );
   }
 
+  /**
+   * Compute how many months & total principal have already been auto-executed in store
+   * for a given recurring rule ID (used so user can enter exact current cumulative values
+   * without mental subtraction or double counting).
+   */
+  function getRuleExecutedStats(store, linkedRuleId) {
+    if (!linkedRuleId) return { executedMonths: 0, executedPrincipal: 0 };
+    const txs = (store && Array.isArray(store.transactions)) ? store.transactions : [];
+    const linkedTxs = txs.filter(function (t) {
+      return t && t.type === 'expense' && t.recurringRuleId === linkedRuleId;
+    });
+    const executedMonths = new Set(linkedTxs.map(function (t) { return String(t.date || '').slice(0, 7); })).size;
+    const executedPrincipal = linkedTxs.reduce(function (s, t) { return s + (Number(t.amount) || 0); }, 0);
+    return { executedMonths: executedMonths, executedPrincipal: executedPrincipal };
+  }
+
   return {
     getLatestFridayYMD: getLatestFridayYMD,
     isFriday: isFriday,
@@ -1980,6 +1997,7 @@ details.kf-details[open] summary::after {
     normalizeInvestmentAccounts: normalizeInvestmentAccounts,
     getSnapshotValueForAccount: getSnapshotValueForAccount,
     getSnapshotPrincipalForAccount: getSnapshotPrincipalForAccount,
+    getRuleExecutedStats: getRuleExecutedStats,
     getInvestmentSummary: getInvestmentSummary,
     upsertWeeklySnapshot: upsertWeeklySnapshot,
     deleteWeeklySnapshot: deleteWeeklySnapshot,
@@ -3583,8 +3601,11 @@ details.kf-details[open] summary::after {
           '</div>' +
         '</div>' +
         '<div class="kf-grid-2 kf-mt-12">' +
-          '<button type="button" class="kf-btn kf-btn-indigo" data-action="open-friday-modal">📅 金曜の金額を記録</button>' +
+          '<button type="button" class="kf-btn kf-btn-indigo" data-action="open-friday-modal">📅 金曜の現在額を記録</button>' +
           '<button type="button" class="kf-btn kf-btn-outline" data-action="open-inv-account-modal" data-group="nisa">＋ NISA口座を追加</button>' +
+        '</div>' +
+        '<div class="kf-row-sub kf-mt-8" style="white-space:normal;line-height:1.45;">' +
+          '💡 <strong>使い方</strong>：下の各口座をタップして「今の累計元本・年数」を最初だけ登録（以降は毎月の固定費引落日に自動加算）。毎週金曜日は上のボタンから<strong>NISA・iDeCoそれぞれの現在額（評価額）</strong>を入力するとチャートが育ちます。' +
         '</div>' +
       '</section>' +
 
@@ -3982,7 +4003,7 @@ details.kf-details[open] summary::after {
       const baseSnap = existingSnap || inv.latestSnapshot;
       const defaultDate = existingSnap ? existingSnap.date : inv.latestFriday;
 
-      title = existingSnap ? '金曜記録の編集' : '📅 金曜日の資産合計を記録';
+      title = existingSnap ? '金曜記録の編集' : '📅 金曜の現在額を記録（NISA・iDeCo）';
       content =
         '<form id="kf-modal-friday-form">' +
           '<input type="hidden" name="id" value="' + esc(existingSnap ? existingSnap.id : '') + '"/>' +
@@ -3990,7 +4011,7 @@ details.kf-details[open] summary::after {
             '<label>記録日（毎週金曜日）</label>' +
             '<input type="date" name="date" class="kf-input" value="' + esc(defaultDate) + '" required/>' +
           '</div>' +
-          '<div class="kf-row-sub" style="margin-bottom:10px;">変動した金額を足した<strong>それぞれの現在の合計金額</strong>を入力してください（「±変動額を足す」でも計算できます）。</div>' +
+          '<div class="kf-row-sub" style="margin-bottom:10px;white-space:normal;">NISA・iDeCo それぞれの<strong>現在の評価額（合計金額）</strong>を入力してください（元本との差額＝損益とチャートが自動更新されます）。</div>' +
 
           inv.items.map(function (it) {
             const acc = it.account;
@@ -4034,9 +4055,10 @@ details.kf-details[open] summary::after {
       const group = acc ? acc.group : (m.data && m.data.group === 'ideco' ? 'ideco' : 'nisa');
       const mode = acc ? acc.mode : (group === 'ideco' ? 'recurring' : 'recurring');
       const rules = state.store.recurringRules || [];
-      const pastMonthsTotal = acc ? acc.pastMonthsOffset : 0;
-      const pastYears = Math.floor(pastMonthsTotal / 12);
-      const pastRemMonths = pastMonthsTotal % 12;
+      const currentTotalMonths = existingItem ? existingItem.monthsCount : 0;
+      const curYears = Math.floor(currentTotalMonths / 12);
+      const curRemMonths = currentTotalMonths % 12;
+      const currentTotalPrincipal = existingItem ? existingItem.principal : 0;
 
       title = acc ? (acc.name + ' の設定') : '＋ NISA・投資口座を追加';
       content =
@@ -4065,29 +4087,29 @@ details.kf-details[open] summary::after {
           '<div class="kf-field">' +
             '<label>連動する固定費ルール（毎月自動加算）</label>' +
             '<select name="linkedRuleId" class="kf-select">' +
-              '<option value="">連動なし（手動・先入れ元本のみ）</option>' +
+              '<option value="">連動なし（先入れ・手動のみ）</option>' +
               rules.map(function (r) {
-                return '<option value="' + esc(r.id) + '" ' + (acc && acc.linkedRuleId === r.id ? 'selected' : '') + '>' + esc(r.name) + '（毎月 ' + yen(r.amount) + '）</option>';
+                return '<option value="' + esc(r.id) + '" ' + (acc && acc.linkedRuleId === r.id ? 'selected' : '') + '>' + esc(r.name) + '（毎月 ' + yen(r.amount) + ' / ' + r.dayOfMonth + '日）</option>';
               }).join('') +
             '</select>' +
           '</div>' +
-          '<div style="font-size:12px;font-weight:900;color:var(--navy);margin:6px 0 6px;">📅 これまでの累計期間（すでに続けている年数・月数）</div>' +
+          '<div style="font-size:12px;font-weight:900;color:var(--navy);margin:6px 0 6px;">📅 現時点の累計期間（今月分も含めた合計）</div>' +
           '<div class="kf-grid-2">' +
             '<div class="kf-field">' +
               '<label>年数（年）</label>' +
-              '<input type="number" inputmode="numeric" name="pastYears" class="kf-input num" min="0" max="50" value="' + esc(pastYears) + '"/>' +
+              '<input type="number" inputmode="numeric" name="totalYears" class="kf-input num" min="0" max="50" value="' + esc(curYears) + '"/>' +
             '</div>' +
             '<div class="kf-field">' +
               '<label>月数（か月）</label>' +
-              '<input type="number" inputmode="numeric" name="pastRemMonths" class="kf-input num" min="0" max="11" value="' + esc(pastRemMonths) + '"/>' +
+              '<input type="number" inputmode="numeric" name="totalRemMonths" class="kf-input num" min="0" max="11" value="' + esc(curRemMonths) + '"/>' +
             '</div>' +
           '</div>' +
-          (existingItem && existingItem.executedMonths > 0
-            ? '<div class="kf-row-sub" style="margin-bottom:10px;">※ アプリ内の固定費自動計上（' + existingItem.executedMonths + 'か月分）が自動で合算されます</div>'
-            : '') +
           '<div class="kf-field">' +
-            '<label>これまでの累計元本 / 先入れ元本（円）</label>' +
-            '<input type="number" inputmode="numeric" name="pastPrincipalOffset" class="kf-input num" min="0" value="' + esc(acc ? acc.pastPrincipalOffset : 0) + '"/>' +
+            '<label>現時点の累計元本（今まで掛けた合計金額・円）</label>' +
+            '<input type="number" inputmode="numeric" name="totalPrincipal" class="kf-input num" min="0" value="' + esc(currentTotalPrincipal) + '"/>' +
+          '</div>' +
+          '<div class="kf-row-sub" style="margin-bottom:10px;white-space:normal;line-height:1.45;">' +
+            '※ 今現在の累計をそのまま入力してください（今月分が二重加算されることはありません）。固定費と連動していれば、<strong>翌月以降の引き落とし日に自動で＋1か月＆毎月の積立額が加算</strong>されます。' +
           '</div>' +
           '<div class="kf-flex-gap kf-mt-12">' +
             '<button type="submit" class="kf-btn kf-btn-primary" style="flex:1;">保存する</button>' +
@@ -4950,10 +4972,16 @@ details.kf-details[open] summary::after {
       const name = String(fd.get('name') || '').trim();
       if (!name) return;
       const linkedRuleId = String(fd.get('linkedRuleId') || '');
-      const pastYears = Math.max(0, Math.round(Number(fd.get('pastYears')) || 0));
-      const pastRemMonths = Math.max(0, Math.min(11, Math.round(Number(fd.get('pastRemMonths')) || 0)));
-      const pastMonthsOffset = pastYears * 12 + pastRemMonths;
-      const pastPrincipalOffset = Math.max(0, Math.round(Number(fd.get('pastPrincipalOffset')) || 0));
+      const totalYears = Math.max(0, Math.round(Number(fd.get('totalYears')) || 0));
+      const totalRemMonths = Math.max(0, Math.min(11, Math.round(Number(fd.get('totalRemMonths')) || 0)));
+      const inputTotalMonths = totalYears * 12 + totalRemMonths;
+      const inputTotalPrincipal = Math.max(0, Math.round(Number(fd.get('totalPrincipal')) || 0));
+
+      // Subtract already-executed fixed entries so the saved cumulative matches user input
+      // EXACTLY (no double-counting current month!), while future months auto-increment!
+      const execStats = Investments.getRuleExecutedStats(state.store, linkedRuleId);
+      const pastMonthsOffset = inputTotalMonths - execStats.executedMonths;
+      const pastPrincipalOffset = inputTotalPrincipal - execStats.executedPrincipal;
 
       const curList = Investments.normalizeInvestmentAccounts(state.store);
       let nextList;

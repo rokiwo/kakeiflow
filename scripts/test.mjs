@@ -230,4 +230,33 @@ function createMockStorage(initial = {}) {
   console.log('PASS [4]: 3銀行プリセット・NISA複数口座(3+追加)・年数/月数累計・毎週金曜チャート');
 }
 
+// =========================================================================
+// 5. Exact Current Cumulative Input (No +5000/+1m Double Count) & Next-Month Auto-Increment
+// =========================================================================
+{
+  let store = StoreAPI.createDefaultStore(new Date('2026-12-17T00:00:00'));
+  // Dec 2026 fixed cost for iDeCo (¥5,000) already exists in store.transactions
+  const exec = Investments.getRuleExecutedStats(store, 'rec-1-ideco');
+  assert.equal(exec.executedMonths, 1);
+  assert.equal(exec.executedPrincipal, 5000);
+
+  // User enters exact current cumulative: 3年2か月 (38m) & ¥190,000
+  const ideco = store.investmentAccounts.find((a) => a.id === 'inv-ideco-1');
+  ideco.pastMonthsOffset = 38 - exec.executedMonths;
+  ideco.pastPrincipalOffset = 190000 - exec.executedPrincipal;
+
+  const decSummary = Investments.getInvestmentSummary(store, new Date('2026-12-17T00:00:00'));
+  assert.equal(decSummary.idecoItems[0].principal, 190000, 'Must be EXACT ¥190,000 without double-counting ¥5,000');
+  assert.equal(decSummary.idecoItems[0].monthsCount, 38, 'Must be EXACT 38 months (3年2か月)');
+
+  // Next month (2027-01-01) arrives -> fixed cost runs automatically!
+  const janRun = StoreAPI.runMonthlyRecurringRules(store, '2027-01-01');
+  assert.ok(janRun.executedCount >= 1);
+  const janSummary = Investments.getInvestmentSummary(janRun.store, new Date('2027-01-01T12:00:00'));
+  assert.equal(janSummary.idecoItems[0].principal, 195000, 'Next month auto-adds +¥5,000 -> ¥195,000');
+  assert.equal(janSummary.idecoItems[0].monthsCount, 39, 'Next month auto-adds +1 month -> 39 months (3年3か月)');
+  assert.equal(janSummary.idecoItems[0].durationLabel, '3年3か月（39か月）');
+  console.log('PASS [5]: iDeCo/NISA現時点累計の二重加算防止＆翌月引落日での自動＋1か月/元本加算');
+}
+
 console.log('\nALL TESTS PASSED!');

@@ -115,8 +115,8 @@
       group: group,
       mode: mode,
       linkedRuleId: (raw && raw.linkedRuleId) || '',
-      pastMonthsOffset: Math.max(0, Math.round(Number(raw && raw.pastMonthsOffset) || 0)),
-      pastPrincipalOffset: Math.max(0, Math.round(Number(raw && raw.pastPrincipalOffset) || 0)),
+      pastMonthsOffset: Math.round(Number(raw && raw.pastMonthsOffset) || 0),
+      pastPrincipalOffset: Math.round(Number(raw && raw.pastPrincipalOffset) || 0),
       color: (raw && raw.color) || (group === 'ideco' ? '#059669' : palette[(fallbackIdx || 0) % palette.length]),
       icon: (raw && raw.icon) || (group === 'ideco' ? '🛡️' : (mode === 'lump' ? '💎' : '📈'))
     };
@@ -213,8 +213,8 @@
       const executedPrincipal = linkedTxs.reduce(function (s, t) { return s + (Number(t.amount) || 0); }, 0);
       const monthlyAmount = rule ? (Number(rule.amount) || 0) : 0;
 
-      const monthsCount = acc.pastMonthsOffset + executedMonths;
-      const principal = acc.pastPrincipalOffset + executedPrincipal;
+      const monthsCount = Math.max(0, acc.pastMonthsOffset + executedMonths);
+      const principal = Math.max(0, acc.pastPrincipalOffset + executedPrincipal);
       const value = latest ? getSnapshotValueForAccount(latest, acc) : principal;
       const prevValue = prev ? getSnapshotValueForAccount(prev, acc) : null;
       const wow = prevValue !== null ? value - prevValue : null;
@@ -224,6 +224,7 @@
         rule: rule,
         monthlyAmount: monthlyAmount,
         executedMonths: executedMonths,
+        executedPrincipal: executedPrincipal,
         monthsCount: monthsCount,
         durationLabel: formatMonthsDuration(monthsCount),
         principal: principal,
@@ -511,6 +512,22 @@
     );
   }
 
+  /**
+   * Compute how many months & total principal have already been auto-executed in store
+   * for a given recurring rule ID (used so user can enter exact current cumulative values
+   * without mental subtraction or double counting).
+   */
+  function getRuleExecutedStats(store, linkedRuleId) {
+    if (!linkedRuleId) return { executedMonths: 0, executedPrincipal: 0 };
+    const txs = (store && Array.isArray(store.transactions)) ? store.transactions : [];
+    const linkedTxs = txs.filter(function (t) {
+      return t && t.type === 'expense' && t.recurringRuleId === linkedRuleId;
+    });
+    const executedMonths = new Set(linkedTxs.map(function (t) { return String(t.date || '').slice(0, 7); })).size;
+    const executedPrincipal = linkedTxs.reduce(function (s, t) { return s + (Number(t.amount) || 0); }, 0);
+    return { executedMonths: executedMonths, executedPrincipal: executedPrincipal };
+  }
+
   return {
     getLatestFridayYMD: getLatestFridayYMD,
     isFriday: isFriday,
@@ -520,6 +537,7 @@
     normalizeInvestmentAccounts: normalizeInvestmentAccounts,
     getSnapshotValueForAccount: getSnapshotValueForAccount,
     getSnapshotPrincipalForAccount: getSnapshotPrincipalForAccount,
+    getRuleExecutedStats: getRuleExecutedStats,
     getInvestmentSummary: getInvestmentSummary,
     upsertWeeklySnapshot: upsertWeeklySnapshot,
     deleteWeeklySnapshot: deleteWeeklySnapshot,
