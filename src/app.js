@@ -1,0 +1,2363 @@
+/* ==========================================================================
+ * KakeiFlow v2 — Ultra-Usable Personal Finance App Controller & Views
+ * ========================================================================== */
+
+(function () {
+  'use strict';
+
+  const CardBilling = window.KFCardBilling;
+  const Investments = window.KFInvestments;
+  const StoreAPI = window.KFStore;
+
+  const state = {
+    store: null,
+    settings: null,
+    activeTab: 'home', // 'home' | 'ledger' | 'input' | 'accounts' | 'menu'
+    accountsSubTab: 'banks', // 'banks' | 'cards' | 'invest'
+    selectedMonth: CardBilling.todayYMD().slice(0, 7),
+    ledgerFilter: 'all', // 'all' | 'variable' | 'fixed' | 'income' | 'card' | 'transfer'
+    ledgerSearch: '',
+    chartSeries: 'all', // 'all' | 'nisa_total' | 'nisa_recurring' | 'nisa_lump' | 'ideco'
+    inputForm: {
+      type: 'expense', // 'expense' | 'income' | 'transfer'
+      amount: '',
+      category: '食費',
+      subCategory: '',
+      minorCategory: '',
+      fromAccountId: '',
+      toAccountId: '',
+      date: CardBilling.todayYMD(),
+      description: ''
+    },
+    modal: null, // { type: string, data?: any }
+    toast: null
+  };
+
+  let toastTimer = null;
+
+  // ---------- Helpers ----------
+
+  function esc(str) {
+    return String(str == null ? '' : str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function yen(n) {
+    const v = Math.round(Number(n) || 0);
+    return (v < 0 ? '-¥' : '¥') + Math.abs(v).toLocaleString('ja-JP');
+  }
+
+  function signedYen(n) {
+    const v = Math.round(Number(n) || 0);
+    if (v > 0) return '+¥' + v.toLocaleString('ja-JP');
+    if (v < 0) return '-¥' + Math.abs(v).toLocaleString('ja-JP');
+    return '¥0';
+  }
+
+  function shiftMonth(ym, delta) {
+    const parts = ym.split('-').map(Number);
+    const dt = new Date(parts[0], parts[1] - 1 + delta, 1);
+    return dt.getFullYear() + '-' + String(dt.getMonth() + 1).padStart(2, '0');
+  }
+
+  function fmtMonthJP(ym) {
+    const p = ym.split('-').map(Number);
+    return p[0] + '年' + p[1] + '月';
+  }
+
+  function fmtDateShort(ymd) {
+    if (!ymd) return '';
+    const p = ymd.split('-').map(Number);
+    if (p.length !== 3) return ymd;
+    const d = new Date(p[0], p[1] - 1, p[2]);
+    const w = ['日', '月', '火', '水', '木', '金', '土'][d.getDay()];
+    return p[1] + '/' + p[2] + '(' + w + ')';
+  }
+
+  function showToast(msg, durationMs) {
+    state.toast = msg;
+    renderToast();
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () {
+      state.toast = null;
+      renderToast();
+    }, durationMs || 3400);
+  }
+
+  function renderToast() {
+    const existing = document.getElementById('kf-toast-node');
+    if (existing) existing.remove();
+    if (!state.toast) return;
+    const el = document.createElement('div');
+    el.id = 'kf-toast-node';
+    el.className = 'kf-toast';
+    el.textContent = state.toast;
+    document.body.appendChild(el);
+  }
+
+  function commitStore(nextStore, toastMsg) {
+    state.store = nextStore;
+    StoreAPI.saveStore(state.store);
+    render();
+    if (toastMsg) showToast(toastMsg);
+  }
+
+  function commitSettings(nextSettings, toastMsg) {
+    state.settings = nextSettings;
+    StoreAPI.saveSettings(state.settings);
+    render();
+    if (toastMsg) showToast(toastMsg);
+  }
+
+  function getAccountById(id) {
+    return (state.store.accounts || []).find(function (a) { return a.id === id; }) || null;
+  }
+
+  function getCategoryIcon(catName) {
+    const found = (state.store.categoryGroups || []).find(function (c) { return c.name === catName; });
+    return found ? found.icon : '📝';
+  }
+
+  function getDefaultFromAccountId() {
+    const accs = state.store.accounts || [];
+    const prefer =
+      accs.find(function (a) { return a.type === 'credit_card'; }) ||
+      accs.find(function (a) { return a.type === 'bank'; }) ||
+      accs.find(function (a) { return a.type === 'cash' || a.type === 'emoney'; }) ||
+      accs[0];
+    return prefer ? prefer.id : '';
+  }
+
+  function getDefaultBankId() {
+    const accs = state.store.accounts || [];
+    const bank = accs.find(function (a) { return a.type === 'bank'; }) || accs[0];
+    return bank ? bank.id : '';
+  }
+
+  // ---------- Monthly Metrics ----------
+
+  function computeMonthMetrics(monthStr) {
+    const txs = (state.store.transactions || []).filter(function (t) {
+      return t && String(t.date || '').startsWith(monthStr);
+    });
+    let income = 0;
+    let fixedExpense = 0;
+    let variableExpense = 0;
+    const byCategory = {};
+
+    txs.forEach(function (t) {
+      const amt = Number(t.amount) || 0;
+      if (t.type === 'income') {
+        income += amt;
+      } else if (t.type === 'expense') {
+        if (StoreAPI.isFixedTransaction(t)) {
+          fixedExpense += amt;
+        } else {
+          variableExpense += amt;
+        }
+        const cat = t.category || 'その他';
+        byCategory[cat] = (byCategory[cat] || 0) + amt;
+      }
+    });
+
+    return {
+      txs: txs,
+      income: income,
+      fixedExpense: fixedExpense,
+      variableExpense: variableExpense,
+      totalExpense: fixedExpense + variableExpense,
+      net: income - (fixedExpense + variableExpense),
+      byCategory: byCategory
+    };
+  }
+
+  // ---------- Views ----------
+
+  function renderHeader() {
+    const showMonth = state.activeTab === 'home' || state.activeTab === 'ledger';
+    return (
+      '<header class="kf-header">' +
+        '<button type="button" class="kf-brand" data-action="go-tab" data-tab="home">' +
+          '<span class="kf-brand-mark">¥</span>' +
+          '<span>KakeiFlow</span>' +
+        '</button>' +
+        (showMonth
+          ? '<div class="kf-month-pill">' +
+              '<button type="button" data-action="shift-month" data-delta="-1" aria-label="前月">‹</button>' +
+              '<span class="num">' + esc(fmtMonthJP(state.selectedMonth)) + '</span>' +
+              '<button type="button" data-action="shift-month" data-delta="1" aria-label="翌月">›</button>' +
+            '</div>'
+          : '<span class="kf-badge kf-badge-slate">' + esc(getTabTitle(state.activeTab)) + '</span>') +
+      '</header>'
+    );
+  }
+
+  function getTabTitle(tab) {
+    if (tab === 'input') return 'かんたん記帳';
+    if (tab === 'accounts') return '口座・カード・資産';
+    if (tab === 'menu') return 'メニュー・設定';
+    return '';
+  }
+
+  // ---------- TAB 1: HOME ----------
+
+  function renderHome() {
+    const accounts = state.store.accounts || [];
+    const banks = accounts.filter(function (a) { return a.type === 'bank'; });
+    const cards = accounts.filter(function (a) { return a.type === 'credit_card'; });
+    const reserves = accounts.filter(function (a) {
+      return a.type === 'reserve' && a.id !== 'acc-res-nisa' && a.id !== 'acc-res-ideco';
+    });
+
+    const bankTotal = banks.reduce(function (s, a) { return s + (Number(a.balance) || 0); }, 0);
+    const otherReserveTotal = reserves.reduce(function (s, a) { return s + (Number(a.balance) || 0); }, 0);
+
+    const today = CardBilling.todayYMD();
+    const cardSummaries = cards.map(function (c) {
+      return { card: c, summary: CardBilling.getCardSummary(c, state.store.transactions, today) };
+    });
+    const totalCardClosed = cardSummaries.reduce(function (s, x) { return s + x.summary.closedTotalAmount; }, 0);
+    const totalCardPost = cardSummaries.reduce(function (s, x) { return s + x.summary.postClosingAmount; }, 0);
+
+    const monthStats = computeMonthMetrics(state.selectedMonth);
+    const inv = Investments.getInvestmentSummary(state.store);
+
+    const budget = Number(state.settings.monthlyBudget) || 0;
+    const budgetRatio = budget > 0 ? Math.min(100, Math.round((monthStats.variableExpense / budget) * 100)) : 0;
+    const budgetColor = budgetRatio >= 100 ? '#E11D48' : budgetRatio >= 80 ? '#D97706' : '#059669';
+
+    const recentTxs = (state.store.transactions || [])
+      .slice()
+      .sort(function (a, b) { return a.date < b.date ? 1 : a.date > b.date ? -1 : 0; })
+      .slice(0, 5);
+
+    let html = '';
+
+    // 1. Friday valuation reminder banner (only on Friday if unrecorded)
+    if (inv.needsFridayPrompt) {
+      html +=
+        '<div class="kf-banner kf-banner-indigo">' +
+          '<div>📅 今日は金曜日です！NISA・iDeCoの合計金額を記録しましょう</div>' +
+          '<button type="button" class="kf-btn kf-btn-indigo kf-btn-sm" data-action="open-friday-modal">入力</button>' +
+        '</div>';
+    }
+
+    // 2. Hero Card
+    html +=
+      '<section class="kf-card-hero">' +
+        '<div class="kf-hero-label">' +
+          '<span>🏦 銀行口座 合計残高</span>' +
+          '<button type="button" class="kf-link-btn" style="color:#FDBA74;" data-action="go-accounts" data-sub="banks">口座管理 ›</button>' +
+        '</div>' +
+        '<div class="kf-hero-amount num">' + yen(bankTotal) + '</div>' +
+        '<div class="kf-hero-grid">' +
+          '<div>' +
+            '<div class="kf-hero-stat-label">今月の支出</div>' +
+            '<div class="kf-hero-stat-val num">' + yen(monthStats.totalExpense) + '</div>' +
+          '</div>' +
+          '<div>' +
+            '<div class="kf-hero-stat-label">うち固定費</div>' +
+            '<div class="kf-hero-stat-val num">' + yen(monthStats.fixedExpense) + '</div>' +
+          '</div>' +
+          '<div>' +
+            '<div class="kf-hero-stat-label">カード確定引落</div>' +
+            '<div class="kf-hero-stat-val num" style="color:#FDBA74;">' + yen(totalCardClosed) + '</div>' +
+          '</div>' +
+        '</div>' +
+      '</section>';
+
+    // 3. Bank Accounts Quick Card
+    html +=
+      '<section class="kf-card">' +
+        '<div class="kf-sec-head">' +
+          '<div class="kf-sec-title">🏦 銀行口座</div>' +
+          '<button type="button" class="kf-link-btn" data-action="open-account-modal" data-acctype="bank">＋ 口座追加</button>' +
+        '</div>' +
+        '<div class="kf-list">' +
+          (banks.length === 0
+            ? '<div class="kf-empty">銀行口座が未登録です。「＋ 口座追加」から登録してください。</div>'
+            : banks.map(function (b) {
+                return (
+                  '<button type="button" class="kf-row" data-action="open-account-modal" data-accid="' + esc(b.id) + '">' +
+                    '<div class="kf-row-left">' +
+                      '<div class="kf-icon-box">' + esc(b.icon || '🏦') + '</div>' +
+                      '<div>' +
+                        '<div class="kf-row-title">' + esc(b.name) + '</div>' +
+                        '<div class="kf-row-sub">タップして残高を修正</div>' +
+                      '</div>' +
+                    '</div>' +
+                    '<div class="kf-row-right">' +
+                      '<div class="kf-row-amount num ' + (b.balance < 0 ? 'text-rose' : '') + '">' + yen(b.balance) + '</div>' +
+                    '</div>' +
+                  '</button>'
+                );
+              }).join('')) +
+        '</div>' +
+      '</section>';
+
+    // 4. Credit Cards Summary Card
+    html +=
+      '<section class="kf-card">' +
+        '<div class="kf-sec-head">' +
+          '<div class="kf-sec-title">💳 クレジットカード</div>' +
+          '<button type="button" class="kf-link-btn" data-action="go-accounts" data-sub="cards">カード管理 ›</button>' +
+        '</div>' +
+        '<div class="kf-list">' +
+          (cardSummaries.length === 0
+            ? '<div class="kf-empty">クレジットカードが未登録です</div>'
+            : cardSummaries.map(function (item) {
+                const c = item.card;
+                const s = item.summary;
+                const bank = getAccountById(c.linkedBankAccountId);
+                return (
+                  '<button type="button" class="kf-row" data-action="go-accounts" data-sub="cards">' +
+                    '<div class="kf-row-left">' +
+                      '<div class="kf-icon-box">💳</div>' +
+                      '<div style="min-width:0;">' +
+                        '<div class="kf-row-title">' + esc(c.name) + '</div>' +
+                        '<div class="kf-row-sub">' +
+                          esc(fmtDateShort(s.nextPaymentDate)) + ' 引落 / ' +
+                          esc(bank ? bank.name : '引落口座未設定') +
+                        '</div>' +
+                      '</div>' +
+                    '</div>' +
+                    '<div class="kf-row-right">' +
+                      '<div class="kf-row-amount num text-orange">' + yen(s.closedTotalAmount) + '</div>' +
+                      '<div class="kf-row-sub num">締め後 ' + yen(s.postClosingAmount) + '</div>' +
+                    '</div>' +
+                  '</button>'
+                );
+              }).join('')) +
+        '</div>' +
+        (totalCardPost > 0
+          ? '<div class="kf-row-sub kf-mt-8" style="text-align:right;">※ 引き落とし時は「締め日までの確定分」のみリセットされます</div>'
+          : '') +
+      '</section>';
+
+    // 5. NISA / iDeCo / Reserve Summary Card
+    const nisaGainStr = signedYen(inv.nisaTotal.gain.diff);
+    const idecoGainStr = signedYen(inv.idecoTotal.gain.diff);
+    const firstIdeco = inv.idecoItems[0];
+    html +=
+      '<section class="kf-card">' +
+        '<div class="kf-sec-head">' +
+          '<div class="kf-sec-title">📈 NISA・iDeCo・積立</div>' +
+          '<button type="button" class="kf-link-btn" data-action="go-accounts" data-sub="invest">詳細・チャート ›</button>' +
+        '</div>' +
+        '<div class="kf-inv-grid">' +
+          '<div class="kf-inv-box" data-action="go-accounts" data-sub="invest" style="cursor:pointer;">' +
+            '<div class="kf-inv-label"><span>NISA 合計</span><span class="kf-badge kf-badge-indigo">' + inv.nisaItems.length + '口座</span></div>' +
+            '<div class="kf-inv-val num">' + yen(inv.nisaTotal.value) + '</div>' +
+            '<div class="kf-inv-sub num ' + (inv.nisaTotal.gain.diff >= 0 ? 'text-emerald' : 'text-rose') + '">損益 ' + nisaGainStr + '</div>' +
+          '</div>' +
+          '<div class="kf-inv-box" data-action="go-accounts" data-sub="invest" style="cursor:pointer;">' +
+            '<div class="kf-inv-label"><span>iDeCo</span><span class="kf-badge kf-badge-emerald">' + esc(firstIdeco ? firstIdeco.durationLabel : '0か月') + '</span></div>' +
+            '<div class="kf-inv-val num">' + yen(inv.idecoTotal.value) + '</div>' +
+            '<div class="kf-inv-sub num ' + (inv.idecoTotal.gain.diff >= 0 ? 'text-emerald' : 'text-rose') + '">損益 ' + idecoGainStr + '</div>' +
+          '</div>' +
+        '</div>' +
+        '<div class="kf-flex-between kf-mt-8" style="padding-top:8px;border-top:1px solid var(--border);">' +
+          '<span class="kf-row-sub">🐖 その他積立口座（' + reserves.length + '件）</span>' +
+          '<span class="num" style="font-weight:800;color:var(--navy);">' + yen(otherReserveTotal) + '</span>' +
+        '</div>' +
+      '</section>';
+
+    // 6. Compact Variable Budget Bar (only if budget > 0)
+    if (budget > 0) {
+      html +=
+        '<section class="kf-card">' +
+          '<div class="kf-flex-between">' +
+            '<div class="kf-sec-title">🎯 今月の変動費予算</div>' +
+            '<span class="num" style="font-size:12.5px;font-weight:800;">' +
+              yen(monthStats.variableExpense) + ' / ' + yen(budget) +
+            '</span>' +
+          '</div>' +
+          '<div class="kf-progress-track">' +
+            '<div class="kf-progress-fill" style="width:' + budgetRatio + '%;background:' + budgetColor + ';"></div>' +
+          '</div>' +
+        '</section>';
+    }
+
+    // 7. Recent 5 Transactions
+    html +=
+      '<section class="kf-card">' +
+        '<div class="kf-sec-head">' +
+          '<div class="kf-sec-title">🧾 最近の明細</div>' +
+          '<button type="button" class="kf-link-btn" data-action="go-tab" data-tab="ledger">すべて見る ›</button>' +
+        '</div>' +
+        '<div class="kf-list">' +
+          (recentTxs.length === 0
+            ? '<div class="kf-empty">明細はまだありません</div>'
+            : recentTxs.map(renderTxRow).join('')) +
+        '</div>' +
+      '</section>';
+
+    return html;
+  }
+
+  function renderTxRow(tx) {
+    const isInc = tx.type === 'income';
+    const isTrf = tx.type === 'transfer';
+    const isFixed = StoreAPI.isFixedTransaction(tx);
+    const fromAcc = getAccountById(tx.fromAccountId);
+    const toAcc = getAccountById(tx.toAccountId);
+    const accLabel = isTrf
+      ? (fromAcc ? fromAcc.name : '?') + ' → ' + (toAcc ? toAcc.name : '?')
+      : isInc
+        ? (toAcc ? toAcc.name : '')
+        : (fromAcc ? fromAcc.name : '');
+    const amtClass = isInc ? 'text-emerald' : isTrf ? 'text-sky' : '';
+    const prefix = isInc ? '+' : isTrf ? '' : '-';
+
+    return (
+      '<button type="button" class="kf-row" data-action="open-tx-modal" data-txid="' + esc(tx.id) + '">' +
+        '<div class="kf-row-left">' +
+          '<div class="kf-icon-box">' + esc(isTrf ? '🔄' : getCategoryIcon(tx.category)) + '</div>' +
+          '<div style="min-width:0;">' +
+            '<div class="kf-row-title">' +
+              esc(tx.description || tx.subCategory || tx.category || '明細') +
+              (isFixed ? ' <span class="kf-badge kf-badge-slate" style="font-size:9.5px;">固定</span>' : '') +
+              (tx.settledCycleKey ? ' <span class="kf-badge kf-badge-emerald" style="font-size:9.5px;">引落済</span>' : '') +
+            '</div>' +
+            '<div class="kf-row-sub">' +
+              esc(fmtDateShort(tx.date)) +
+              (tx.category ? '・' + esc(tx.category) : '') +
+              (accLabel ? '・' + esc(accLabel) : '') +
+            '</div>' +
+          '</div>' +
+        '</div>' +
+        '<div class="kf-row-right">' +
+          '<div class="kf-row-amount num ' + amtClass + '">' + prefix + yen(tx.amount) + '</div>' +
+        '</div>' +
+      '</button>'
+    );
+  }
+
+  // ---------- TAB 2: LEDGER ----------
+
+  function renderLedger() {
+    const allMonth = (state.store.transactions || []).filter(function (t) {
+      return t && String(t.date || '').startsWith(state.selectedMonth);
+    });
+
+    const q = state.ledgerSearch.trim().toLowerCase();
+    const filtered = allMonth
+      .filter(function (t) {
+        if (state.ledgerFilter === 'variable') return t.type === 'expense' && !StoreAPI.isFixedTransaction(t);
+        if (state.ledgerFilter === 'fixed') return StoreAPI.isFixedTransaction(t);
+        if (state.ledgerFilter === 'income') return t.type === 'income';
+        if (state.ledgerFilter === 'transfer') return t.type === 'transfer';
+        if (state.ledgerFilter === 'card') {
+          const acc = getAccountById(t.fromAccountId);
+          return acc && acc.type === 'credit_card';
+        }
+        return true;
+      })
+      .filter(function (t) {
+        if (!q) return true;
+        return (
+          (t.description || '').toLowerCase().includes(q) ||
+          (t.category || '').toLowerCase().includes(q) ||
+          (t.subCategory || '').toLowerCase().includes(q)
+        );
+      })
+      .sort(function (a, b) { return a.date < b.date ? 1 : a.date > b.date ? -1 : 0; });
+
+    const sumExp = filtered.filter(function (t) { return t.type === 'expense'; }).reduce(function (s, t) { return s + (Number(t.amount) || 0); }, 0);
+    const sumInc = filtered.filter(function (t) { return t.type === 'income'; }).reduce(function (s, t) { return s + (Number(t.amount) || 0); }, 0);
+
+    const chips = [
+      { key: 'all', label: 'すべて' },
+      { key: 'variable', label: '変動支出' },
+      { key: 'fixed', label: '固定費' },
+      { key: 'card', label: 'カード' },
+      { key: 'income', label: '収入' },
+      { key: 'transfer', label: '振替・引落' }
+    ];
+
+    // Group by date
+    const byDate = new Map();
+    filtered.forEach(function (t) {
+      if (!byDate.has(t.date)) byDate.set(t.date, []);
+      byDate.get(t.date).push(t);
+    });
+
+    let listHtml = '';
+    if (filtered.length === 0) {
+      listHtml = '<div class="kf-empty">該当する明細はありません</div>';
+    } else {
+      byDate.forEach(function (items, dateStr) {
+        listHtml +=
+          '<div style="margin-top:8px;">' +
+            '<div style="font-size:11.5px;font-weight:800;color:var(--text-muted);margin:0 4px 6px;">' + esc(fmtDateShort(dateStr)) + '</div>' +
+            '<div class="kf-list">' + items.map(renderTxRow).join('') + '</div>' +
+          '</div>';
+      });
+    }
+
+    return (
+      '<section class="kf-card">' +
+        '<input type="search" class="kf-input" id="kf-ledger-search" placeholder="店名・メモ・費目で検索..." value="' + esc(state.ledgerSearch) + '" style="margin-bottom:10px;"/>' +
+        '<div class="kf-chip-row">' +
+          chips.map(function (c) {
+            return '<button type="button" class="kf-chip ' + (state.ledgerFilter === c.key ? 'active' : '') + '" data-action="set-ledger-filter" data-filter="' + c.key + '">' + c.label + '</button>';
+          }).join('') +
+        '</div>' +
+        '<div class="kf-flex-between kf-mt-8" style="font-size:12px;font-weight:800;color:var(--text-sub);">' +
+          '<span>表示 ' + filtered.length + '件</span>' +
+          '<span class="num">支出 ' + yen(sumExp) + (sumInc > 0 ? ' / 収入 ' + yen(sumInc) : '') + '</span>' +
+        '</div>' +
+      '</section>' +
+      listHtml
+    );
+  }
+
+  // ---------- TAB 3: INPUT ----------
+
+  function renderInput() {
+    const f = state.inputForm;
+    const accounts = state.store.accounts || [];
+    const usableFrom = accounts.filter(function (a) { return a.type !== 'reserve'; });
+    const bankAndCash = accounts.filter(function (a) { return a.type !== 'credit_card'; });
+
+    if (!f.fromAccountId || !getAccountById(f.fromAccountId)) {
+      f.fromAccountId = getDefaultFromAccountId();
+    }
+    if (!f.toAccountId || !getAccountById(f.toAccountId)) {
+      f.toAccountId = getDefaultBankId();
+    }
+
+    const cats = (state.store.categoryGroups || []).filter(function (c) {
+      return f.type === 'income' ? c.type === 'income' : c.type !== 'income';
+    });
+    if (f.type !== 'transfer' && cats.length > 0 && !cats.some(function (c) { return c.name === f.category; })) {
+      f.category = cats[0].name;
+      f.subCategory = '';
+    }
+    const activeCat = cats.find(function (c) { return c.name === f.category; });
+
+    const quickAdd = [100, 500, 1000, 5000];
+
+    return (
+      '<form id="kf-input-form" class="kf-card">' +
+        '<div class="kf-segment" style="margin-bottom:14px;">' +
+          '<button type="button" class="' + (f.type === 'expense' ? 'active' : '') + '" data-action="set-input-type" data-type="expense">支出</button>' +
+          '<button type="button" class="' + (f.type === 'income' ? 'active' : '') + '" data-action="set-input-type" data-type="income">収入</button>' +
+          '<button type="button" class="' + (f.type === 'transfer' ? 'active' : '') + '" data-action="set-input-type" data-type="transfer">振替</button>' +
+        '</div>' +
+
+        // Amount input
+        '<div class="kf-field">' +
+          '<label>金額</label>' +
+          '<div class="kf-amount-input-wrap">' +
+            '<span class="kf-amount-prefix">¥</span>' +
+            '<input type="number" inputmode="numeric" id="kf-in-amount" class="kf-amount-input num" placeholder="0" value="' + esc(f.amount) + '" required />' +
+          '</div>' +
+          '<div class="kf-flex-gap" style="margin-top:6px;">' +
+            quickAdd.map(function (v) {
+              return '<button type="button" class="kf-btn kf-btn-soft kf-btn-sm num" data-action="add-quick-amount" data-val="' + v + '">+' + v.toLocaleString() + '</button>';
+            }).join('') +
+            '<button type="button" class="kf-btn kf-btn-soft kf-btn-sm" data-action="clear-amount">クリア</button>' +
+          '</div>' +
+        '</div>' +
+
+        // Category grid (for expense/income)
+        (f.type !== 'transfer'
+          ? '<div class="kf-field">' +
+              '<label>カテゴリ</label>' +
+              '<div class="kf-cat-grid">' +
+                cats.map(function (c) {
+                  return (
+                    '<button type="button" class="kf-cat-btn ' + (f.category === c.name ? 'active' : '') + '" data-action="set-input-cat" data-cat="' + esc(c.name) + '">' +
+                      '<span class="ico">' + esc(c.icon) + '</span>' +
+                      '<span class="lbl">' + esc(c.name) + '</span>' +
+                    '</button>'
+                  );
+                }).join('') +
+              '</div>' +
+            '</div>'
+          : '') +
+
+        // Payment / Account picker
+        (f.type === 'expense'
+          ? '<div class="kf-field">' +
+              '<label>支払元（口座・カード・現金）</label>' +
+              '<div class="kf-acc-pills">' +
+                usableFrom.map(function (a) {
+                  return '<button type="button" class="kf-acc-pill ' + (f.fromAccountId === a.id ? 'active' : '') + '" data-action="set-input-from" data-id="' + esc(a.id) + '">' + esc(a.icon) + ' ' + esc(a.name) + '</button>';
+                }).join('') +
+              '</div>' +
+            '</div>'
+          : f.type === 'income'
+            ? '<div class="kf-field">' +
+                '<label>入金先口座</label>' +
+                '<div class="kf-acc-pills">' +
+                  bankAndCash.filter(function (a) { return a.type !== 'reserve'; }).map(function (a) {
+                    return '<button type="button" class="kf-acc-pill ' + (f.toAccountId === a.id ? 'active' : '') + '" data-action="set-input-to" data-id="' + esc(a.id) + '">' + esc(a.icon) + ' ' + esc(a.name) + '</button>';
+                  }).join('') +
+                '</div>' +
+              '</div>'
+            : '<div class="kf-grid-2">' +
+                '<div class="kf-field">' +
+                  '<label>出金元</label>' +
+                  '<select class="kf-select" id="kf-in-from-sel">' +
+                    accounts.filter(function (a) { return a.type !== 'credit_card'; }).map(function (a) {
+                      return '<option value="' + esc(a.id) + '" ' + (f.fromAccountId === a.id ? 'selected' : '') + '>' + esc(a.icon + ' ' + a.name) + '</option>';
+                    }).join('') +
+                  '</select>' +
+                '</div>' +
+                '<div class="kf-field">' +
+                  '<label>入金先</label>' +
+                  '<select class="kf-select" id="kf-in-to-sel">' +
+                    accounts.map(function (a) {
+                      return '<option value="' + esc(a.id) + '" ' + (f.toAccountId === a.id ? 'selected' : '') + '>' + esc(a.icon + ' ' + a.name) + '</option>';
+                    }).join('') +
+                  '</select>' +
+                '</div>' +
+              '</div>') +
+
+        // Date + Memo row
+        '<div class="kf-grid-2">' +
+          '<div class="kf-field">' +
+            '<label>日付</label>' +
+            '<input type="date" id="kf-in-date" class="kf-input" value="' + esc(f.date) + '" required />' +
+          '</div>' +
+          '<div class="kf-field">' +
+            '<label>メモ・店名（任意）</label>' +
+            '<input type="text" id="kf-in-desc" class="kf-input" placeholder="例: スーパー" value="' + esc(f.description) + '" />' +
+          '</div>' +
+        '</div>' +
+
+        // Optional Subcategory (tucked inside details)
+        (activeCat && activeCat.subCategories && activeCat.subCategories.length > 0
+          ? '<details class="kf-details" style="margin-bottom:14px;">' +
+              '<summary>詳細項目（任意）' + (f.subCategory ? '：' + esc(f.subCategory) : '') + '</summary>' +
+              '<div class="kf-acc-pills kf-mt-8">' +
+                activeCat.subCategories.map(function (sc) {
+                  return '<button type="button" class="kf-acc-pill ' + (f.subCategory === sc.name ? 'active' : '') + '" data-action="set-input-sub" data-sub="' + esc(sc.name) + '">' + esc(sc.name) + '</button>';
+                }).join('') +
+              '</div>' +
+            '</details>'
+          : '') +
+
+        '<button type="submit" class="kf-btn kf-btn-primary kf-btn-block" style="font-size:15px;">✓ 記帳する</button>' +
+      '</form>' +
+
+      // Hidden/auxiliary input shortcuts
+      '<div class="kf-card">' +
+        '<div class="kf-sec-title" style="font-size:12.5px;color:var(--text-sub);margin-bottom:8px;">補助ツール（必要なときだけ利用）</div>' +
+        '<div class="kf-grid-2">' +
+          '<button type="button" class="kf-btn kf-btn-soft kf-btn-sm" data-action="open-gas-modal">🧾 レシート自動反映</button>' +
+          '<button type="button" class="kf-btn kf-btn-soft kf-btn-sm" data-action="open-ai-input">🤖 AIテキスト記帳</button>' +
+        '</div>' +
+      '</div>'
+    );
+  }
+
+  // ---------- TAB 4: ACCOUNTS / CARDS / NISA & IDECO ----------
+
+  function renderAccountsTab() {
+    const sub = state.accountsSubTab;
+    let body = '';
+    if (sub === 'banks') body = renderBanksSubTab();
+    else if (sub === 'cards') body = renderCardsSubTab();
+    else body = renderInvestSubTab();
+
+    return (
+      '<div class="kf-segment">' +
+        '<button type="button" class="' + (sub === 'banks' ? 'active' : '') + '" data-action="set-accounts-sub" data-sub="banks">🏦 銀行・現金</button>' +
+        '<button type="button" class="' + (sub === 'cards' ? 'active' : '') + '" data-action="set-accounts-sub" data-sub="cards">💳 カード管理</button>' +
+        '<button type="button" class="' + (sub === 'invest' ? 'active' : '') + '" data-action="set-accounts-sub" data-sub="invest">📈 NISA・積立</button>' +
+      '</div>' +
+      body
+    );
+  }
+
+  function renderBanksSubTab() {
+    const accounts = state.store.accounts || [];
+    const banks = accounts.filter(function (a) { return a.type === 'bank'; });
+    const cashList = accounts.filter(function (a) { return a.type === 'cash' || a.type === 'emoney'; });
+    const bankTotal = banks.reduce(function (s, a) { return s + (Number(a.balance) || 0); }, 0);
+    const cashTotal = cashList.reduce(function (s, a) { return s + (Number(a.balance) || 0); }, 0);
+
+    return (
+      '<section class="kf-card">' +
+        '<div class="kf-sec-head">' +
+          '<div>' +
+            '<div class="kf-sec-title">🏦 銀行口座</div>' +
+            '<div class="kf-row-sub">合計残高：<strong class="num" style="color:var(--navy);">' + yen(bankTotal) + '</strong></div>' +
+          '</div>' +
+          '<button type="button" class="kf-btn kf-btn-emerald kf-btn-sm" data-action="open-account-modal" data-acctype="bank">＋ 銀行口座を登録</button>' +
+        '</div>' +
+        '<div class="kf-list">' +
+          (banks.length === 0
+            ? '<div class="kf-empty">銀行口座が登録されていません</div>'
+            : banks.map(function (b) {
+                return (
+                  '<button type="button" class="kf-row" data-action="open-account-modal" data-accid="' + esc(b.id) + '">' +
+                    '<div class="kf-row-left">' +
+                      '<div class="kf-icon-box">' + esc(b.icon || '🏦') + '</div>' +
+                      '<div>' +
+                        '<div class="kf-row-title">' + esc(b.name) + '</div>' +
+                        '<div class="kf-row-sub">タップで名前・残高を編集</div>' +
+                      '</div>' +
+                    '</div>' +
+                    '<div class="kf-row-right">' +
+                      '<div class="kf-row-amount num ' + (b.balance < 0 ? 'text-rose' : 'text-emerald') + '">' + yen(b.balance) + '</div>' +
+                    '</div>' +
+                  '</button>'
+                );
+              }).join('')) +
+        '</div>' +
+      '</section>' +
+
+      '<section class="kf-card">' +
+        '<div class="kf-sec-head">' +
+          '<div>' +
+            '<div class="kf-sec-title">👛 現金・電子マネー</div>' +
+            '<div class="kf-row-sub">合計：<strong class="num">' + yen(cashTotal) + '</strong></div>' +
+          '</div>' +
+          '<button type="button" class="kf-btn kf-btn-soft kf-btn-sm" data-action="open-account-modal" data-acctype="emoney">＋ 追加</button>' +
+        '</div>' +
+        '<div class="kf-list">' +
+          cashList.map(function (a) {
+            return (
+              '<button type="button" class="kf-row" data-action="open-account-modal" data-accid="' + esc(a.id) + '">' +
+                '<div class="kf-row-left">' +
+                  '<div class="kf-icon-box">' + esc(a.icon || '👛') + '</div>' +
+                  '<div class="kf-row-title">' + esc(a.name) + '</div>' +
+                '</div>' +
+                '<div class="kf-row-right">' +
+                  '<div class="kf-row-amount num">' + yen(a.balance) + '</div>' +
+                '</div>' +
+              '</button>'
+            );
+          }).join('') +
+        '</div>' +
+      '</section>'
+    );
+  }
+
+  function renderCardsSubTab() {
+    const accounts = state.store.accounts || [];
+    const cards = accounts.filter(function (a) { return a.type === 'credit_card'; });
+    const today = CardBilling.todayYMD();
+    const settlements = (state.store.cardSettlements || []).slice(0, 10);
+
+    let html =
+      '<div class="kf-flex-between">' +
+        '<div style="font-size:12px;font-weight:700;color:var(--text-sub);">引き落とし日にアプリを開くと、締め日までの確定分だけを自動で口座から引き落とします</div>' +
+        '<button type="button" class="kf-btn kf-btn-primary kf-btn-sm" style="flex-shrink:0;" data-action="open-card-modal">＋ カード登録</button>' +
+      '</div>';
+
+    if (cards.length === 0) {
+      html += '<div class="kf-card"><div class="kf-empty">クレジットカードが登録されていません。「＋ カード登録」から追加してください。</div></div>';
+    } else {
+      cards.forEach(function (card) {
+        const s = CardBilling.getCardSummary(card, state.store.transactions, today);
+        const bank = getAccountById(card.linkedBankAccountId);
+        const closeLabel = CardBilling.formatDayLabel(card.closingDay);
+        const payOffsetLabel = CardBilling.formatOffsetLabel(card.paymentMonthOffset);
+        const payLabel = CardBilling.formatDayLabel(card.paymentDay);
+
+        html +=
+          '<section class="kf-cc-card">' +
+            '<div class="kf-cc-head">' +
+              '<div>' +
+                '<div class="kf-sec-title" style="font-size:15.5px;">💳 ' + esc(card.name) + '</div>' +
+                '<div class="kf-cc-meta">' +
+                  '<span class="kf-badge kf-badge-emerald">🏦 ' + esc(bank ? bank.name : '引落口座未設定') + '</span>' +
+                  '<span class="kf-badge kf-badge-slate">毎月' + esc(closeLabel) + '締め → ' + esc(payOffsetLabel + payLabel) + '引落</span>' +
+                '</div>' +
+              '</div>' +
+              '<button type="button" class="kf-btn kf-btn-soft kf-btn-sm" data-action="open-card-modal" data-cardid="' + esc(card.id) + '">編集</button>' +
+            '</div>' +
+
+            '<div class="kf-cc-split">' +
+              '<div class="kf-cc-box billed">' +
+                '<div class="kf-cc-box-label">次回引き落とし（確定分）</div>' +
+                '<div class="kf-cc-box-val num text-orange">' + yen(s.closedTotalAmount) + '</div>' +
+                '<div class="kf-cc-box-sub">' + esc(fmtDateShort(s.nextClosingDate)) + '締め → ' + esc(fmtDateShort(s.nextPaymentDate)) + '引落</div>' +
+              '</div>' +
+              '<div class="kf-cc-box post">' +
+                '<div class="kf-cc-box-label">締め日以降の利用額</div>' +
+                '<div class="kf-cc-box-val num text-sky">' + yen(s.postClosingAmount) + '</div>' +
+                '<div class="kf-cc-box-sub">' + esc(fmtDateShort(s.currentOpenCycle.closingDate)) + '締め（引落時も維持）</div>' +
+              '</div>' +
+            '</div>' +
+
+            '<div class="kf-flex-between">' +
+              '<span class="kf-row-sub num">未精算合計：' + yen(s.totalUnsettled) + '</span>' +
+              (s.closedTotalAmount > 0
+                ? '<button type="button" class="kf-btn kf-btn-navy kf-btn-sm" data-action="manual-card-settle" data-cardid="' + esc(card.id) + '">今すぐ確定分を引落</button>'
+                : '<span class="kf-badge kf-badge-slate">確定分 ¥0</span>') +
+            '</div>' +
+          '</section>';
+      });
+    }
+
+    if (settlements.length > 0) {
+      html +=
+        '<details class="kf-details">' +
+          '<summary>📜 最近のカード引き落とし履歴（' + settlements.length + '件）</summary>' +
+          '<div class="kf-list kf-mt-8">' +
+            settlements.map(function (st) {
+              return (
+                '<div class="kf-row" style="cursor:default;">' +
+                  '<div class="kf-row-left">' +
+                    '<div class="kf-icon-box">✅</div>' +
+                    '<div>' +
+                      '<div class="kf-row-title">' + esc(st.cardName) + '（' + esc(st.closingDate.slice(5).replace('-', '/')) + '締め分）</div>' +
+                      '<div class="kf-row-sub">' + esc(st.paymentDate) + '・' + esc(st.bankName) + 'より引落（' + (st.mode === 'auto' ? '自動' : '手動') + '）</div>' +
+                    '</div>' +
+                  '</div>' +
+                  '<div class="kf-row-right"><div class="kf-row-amount num text-emerald">' + yen(st.amount) + '</div></div>' +
+                '</div>'
+              );
+            }).join('') +
+          '</div>' +
+        '</details>';
+    }
+
+    return html;
+  }
+
+  function renderInvestSubTab() {
+    const inv = Investments.getInvestmentSummary(state.store);
+    const reserves = (state.store.accounts || []).filter(function (a) {
+      return a.type === 'reserve' && a.id !== 'acc-res-nisa' && a.id !== 'acc-res-ideco';
+    });
+    const reserveTotal = reserves.reduce(function (s, a) { return s + (Number(a.balance) || 0); }, 0);
+
+    const seriesOptions = [
+      { key: 'all', label: '全体合計' },
+      { key: 'nisa_total', label: 'NISA合計' }
+    ].concat(
+      inv.nisaItems.map(function (it) { return { key: it.account.id, label: it.account.name }; }),
+      [{ key: 'ideco_total', label: 'iDeCo' }]
+    );
+
+    if (!seriesOptions.some(function (o) { return o.key === state.chartSeries; })) {
+      state.chartSeries = 'all';
+    }
+
+    const snapsDesc = inv.snapshots.slice().reverse();
+
+    function gainBadge(gain) {
+      const cls = gain.diff >= 0 ? 'kf-badge-emerald' : 'kf-badge-rose';
+      const pctStr = gain.pct ? ' (' + (gain.diff >= 0 ? '+' : '') + gain.pct.toFixed(1) + '%)' : '';
+      return '<span class="kf-badge ' + cls + ' num">' + signedYen(gain.diff) + pctStr + '</span>';
+    }
+
+    return (
+      // 1. Grand Investment Overview + Friday Input & Add Account Buttons
+      '<section class="kf-card" style="background:linear-gradient(145deg,#EEF2FF 0%,#FFFFFF 60%);border-color:#C7D2FE;">' +
+        '<div class="kf-flex-between">' +
+          '<div>' +
+            '<div style="font-size:12px;font-weight:800;color:var(--indigo);">📈 NISA・iDeCo 合計残高</div>' +
+            '<div class="num" style="font-size:28px;font-weight:900;color:var(--navy);line-height:1.2;margin-top:2px;">' + yen(inv.grandTotal.value) + '</div>' +
+            '<div class="kf-flex-gap" style="margin-top:6px;">' +
+              '<span class="kf-row-sub num">元本 ' + yen(inv.grandTotal.principal) + '</span>' +
+              gainBadge(inv.grandTotal.gain) +
+              (inv.wowTotal !== null ? '<span class="kf-badge kf-badge-slate num">先週比 ' + signedYen(inv.wowTotal) + '</span>' : '') +
+            '</div>' +
+          '</div>' +
+        '</div>' +
+        '<div class="kf-grid-2 kf-mt-12">' +
+          '<button type="button" class="kf-btn kf-btn-indigo" data-action="open-friday-modal">📅 金曜の金額を記録</button>' +
+          '<button type="button" class="kf-btn kf-btn-outline" data-action="open-inv-account-modal" data-group="nisa">＋ NISA口座を追加</button>' +
+        '</div>' +
+      '</section>' +
+
+      // 2. NISA Accounts List (3 default accounts + freely add/edit/delete)
+      '<section class="kf-card">' +
+        '<div class="kf-sec-head">' +
+          '<div>' +
+            '<div class="kf-sec-title">📈 NISA口座（' + inv.nisaItems.length + '口座 / <span class="num">' + yen(inv.nisaTotal.value) + '</span>）</div>' +
+            '<div class="kf-row-sub">タップして口座名・累計年数・元本・固定費連動を編集</div>' +
+          '</div>' +
+          gainBadge(inv.nisaTotal.gain) +
+        '</div>' +
+        '<div class="kf-list">' +
+          inv.nisaItems.map(function (it) {
+            const acc = it.account;
+            const modeBadge = acc.mode === 'recurring'
+              ? '<span class="kf-badge kf-badge-orange">定期・累計 ' + esc(it.durationLabel) + '</span>'
+              : '<span class="kf-badge kf-badge-slate">定額(先入れ)' + (it.monthsCount > 0 ? '・' + esc(it.durationLabel) : '') + '</span>';
+            return (
+              '<button type="button" class="kf-row" data-action="open-inv-account-modal" data-invid="' + esc(acc.id) + '">' +
+                '<div class="kf-row-left">' +
+                  '<div class="kf-icon-box" style="border-color:' + esc(acc.color) + '40;">' + esc(acc.icon || '📈') + '</div>' +
+                  '<div style="min-width:0;">' +
+                    '<div class="kf-row-title">' + esc(acc.name) + '</div>' +
+                    '<div class="kf-flex-gap" style="margin-top:2px;">' + modeBadge + '</div>' +
+                    '<div class="kf-row-sub num" style="margin-top:2px;">' +
+                      '元本 ' + yen(it.principal) +
+                      (it.rule ? ' / 固定費連動 月' + yen(it.monthlyAmount) : '') +
+                    '</div>' +
+                  '</div>' +
+                '</div>' +
+                '<div class="kf-row-right">' +
+                  '<div class="kf-row-amount num">' + yen(it.value) + '</div>' +
+                  '<div class="kf-row-sub num ' + (it.gain.diff >= 0 ? 'text-emerald' : 'text-rose') + '">' + signedYen(it.gain.diff) + '</div>' +
+                '</div>' +
+              '</button>'
+            );
+          }).join('') +
+        '</div>' +
+      '</section>' +
+
+      // 3. iDeCo Card (editable years/months & principal)
+      '<section class="kf-card">' +
+        '<div class="kf-sec-head">' +
+          '<div class="kf-sec-title">🛡️ iDeCo（<span class="num">' + yen(inv.idecoTotal.value) + '</span>）</div>' +
+          gainBadge(inv.idecoTotal.gain) +
+        '</div>' +
+        '<div class="kf-list">' +
+          inv.idecoItems.map(function (it) {
+            const acc = it.account;
+            return (
+              '<button type="button" class="kf-row" data-action="open-inv-account-modal" data-invid="' + esc(acc.id) + '">' +
+                '<div class="kf-row-left">' +
+                  '<div class="kf-icon-box">🛡️</div>' +
+                  '<div style="min-width:0;">' +
+                    '<div class="kf-row-title">' + esc(acc.name) + ' <span class="kf-badge kf-badge-emerald">累計 ' + esc(it.durationLabel) + '</span></div>' +
+                    '<div class="kf-row-sub num">元本 ' + yen(it.principal) + (it.rule ? ' / 固定費連動 月' + yen(it.monthlyAmount) : '') + '（タップで累計年数・元本を編集）</div>' +
+                  '</div>' +
+                '</div>' +
+                '<div class="kf-row-right">' +
+                  '<div class="kf-row-amount num">' + yen(it.value) + '</div>' +
+                  '<div class="kf-row-sub num ' + (it.gain.diff >= 0 ? 'text-emerald' : 'text-rose') + '">' + signedYen(it.gain.diff) + '</div>' +
+                '</div>' +
+              '</button>'
+            );
+          }).join('') +
+        '</div>' +
+      '</section>' +
+
+      // 4. Weekly Friday Valuation Chart
+      '<section class="kf-card">' +
+        '<div class="kf-sec-head">' +
+          '<div class="kf-sec-title">📊 毎週金曜の資産チャート</div>' +
+          '<span class="kf-row-sub">' + inv.snapshots.length + '週分</span>' +
+        '</div>' +
+        '<div class="kf-chip-row" style="margin-bottom:8px;">' +
+          seriesOptions.map(function (opt) {
+            return '<button type="button" class="kf-chip ' + (state.chartSeries === opt.key ? 'active' : '') + '" data-action="set-chart-series" data-series="' + esc(opt.key) + '">' + esc(opt.label) + '</button>';
+          }).join('') +
+        '</div>' +
+        Investments.renderChartSVG(inv, state.chartSeries) +
+        (snapsDesc.length > 0
+          ? '<details class="kf-details kf-mt-12">' +
+              '<summary>🗓️ 金曜日の記録履歴（' + snapsDesc.length + '件）</summary>' +
+              '<div class="kf-list kf-mt-8">' +
+                snapsDesc.map(function (sn) {
+                  const tot = inv.items.reduce(function (sum, it) {
+                    return sum + Investments.getSnapshotValueForAccount(sn, it.account);
+                  }, 0);
+                  const nisaSum = inv.nisaItems.reduce(function (sum, it) {
+                    return sum + Investments.getSnapshotValueForAccount(sn, it.account);
+                  }, 0);
+                  const idecoSum = inv.idecoItems.reduce(function (sum, it) {
+                    return sum + Investments.getSnapshotValueForAccount(sn, it.account);
+                  }, 0);
+                  return (
+                    '<button type="button" class="kf-row" data-action="open-friday-modal" data-snapid="' + esc(sn.id) + '">' +
+                      '<div class="kf-row-left">' +
+                        '<div>' +
+                          '<div class="kf-row-title">' + esc(sn.date) + ' ' + esc(fmtDateShort(sn.date).slice(-3)) + '</div>' +
+                          '<div class="kf-row-sub num">NISA計 ' + yen(nisaSum) + ' / iDeCo ' + yen(idecoSum) + '</div>' +
+                        '</div>' +
+                      '</div>' +
+                      '<div class="kf-row-right"><div class="kf-row-amount num text-indigo">' + yen(tot) + '</div></div>' +
+                    '</button>'
+                  );
+                }).join('') +
+              '</div>' +
+            '</details>'
+          : '') +
+      '</section>' +
+
+      // 5. Other Reserve Accounts
+      '<section class="kf-card">' +
+        '<div class="kf-sec-head">' +
+          '<div>' +
+            '<div class="kf-sec-title">🐖 その他の積立口座</div>' +
+            '<div class="kf-row-sub">合計：<strong class="num">' + yen(reserveTotal) + '</strong></div>' +
+          '</div>' +
+          '<button type="button" class="kf-btn kf-btn-soft kf-btn-sm" data-action="open-account-modal" data-acctype="reserve">＋ 積立追加</button>' +
+        '</div>' +
+        '<div class="kf-list">' +
+          (reserves.length === 0
+            ? '<div class="kf-empty">積立口座がありません</div>'
+            : reserves.map(function (r) {
+                return (
+                  '<button type="button" class="kf-row" data-action="open-account-modal" data-accid="' + esc(r.id) + '">' +
+                    '<div class="kf-row-left">' +
+                      '<div class="kf-icon-box">' + esc(r.icon || '🐖') + '</div>' +
+                      '<div class="kf-row-title">' + esc(r.name) + '</div>' +
+                    '</div>' +
+                    '<div class="kf-row-right"><div class="kf-row-amount num">' + yen(r.balance) + '</div></div>' +
+                  '</button>'
+                );
+              }).join('')) +
+        '</div>' +
+      '</section>'
+    );
+  }
+
+  // ---------- TAB 5: MENU (Secondary / Hidden Features) ----------
+
+  function renderMenu() {
+    const activeFixed = (state.store.recurringRules || []).filter(function (r) { return r.isActive; });
+    const fixedSum = activeFixed.reduce(function (s, r) { return s + (Number(r.amount) || 0); }, 0);
+
+    return (
+      '<div class="kf-menu-group">' +
+        '<button type="button" class="kf-menu-item" data-action="open-modal" data-modal="fixed-list">' +
+          '<div class="kf-menu-item-left">' +
+            '<div class="kf-menu-ico">📅</div>' +
+            '<div>' +
+              '<div class="kf-row-title">固定費の管理</div>' +
+              '<div class="kf-row-sub">有効 ' + activeFixed.length + '件（毎月 ' + yen(fixedSum) + '）</div>' +
+            '</div>' +
+          '</div>' +
+          '<span class="kf-menu-chev">›</span>' +
+        '</button>' +
+
+        '<button type="button" class="kf-menu-item" data-action="open-modal" data-modal="analytics">' +
+          '<div class="kf-menu-item-left">' +
+            '<div class="kf-menu-ico">📊</div>' +
+            '<div>' +
+              '<div class="kf-row-title">支出分析・予算設定</div>' +
+              '<div class="kf-row-sub">カテゴリ別集計・今月の変動費予算</div>' +
+            '</div>' +
+          '</div>' +
+          '<span class="kf-menu-chev">›</span>' +
+        '</button>' +
+
+        '<button type="button" class="kf-menu-item" data-action="open-gas-modal">' +
+          '<div class="kf-menu-item-left">' +
+            '<div class="kf-menu-ico">🧾</div>' +
+            '<div>' +
+              '<div class="kf-row-title">レシート自動反映（GAS連携）</div>' +
+              '<div class="kf-row-sub">Googleドライブ解析・ワンタップ取込</div>' +
+            '</div>' +
+          '</div>' +
+          '<span class="kf-menu-chev">›</span>' +
+        '</button>' +
+
+        '<button type="button" class="kf-menu-item" data-action="open-modal" data-modal="categories">' +
+          '<div class="kf-menu-item-left">' +
+            '<div class="kf-menu-ico">🏷️</div>' +
+            '<div>' +
+              '<div class="kf-row-title">カテゴリの編集</div>' +
+              '<div class="kf-row-sub">費目の追加・削除</div>' +
+            '</div>' +
+          '</div>' +
+          '<span class="kf-menu-chev">›</span>' +
+        '</button>' +
+      '</div>' +
+
+      '<div class="kf-menu-group">' +
+        '<button type="button" class="kf-menu-item" data-action="open-modal" data-modal="ai-settings">' +
+          '<div class="kf-menu-item-left">' +
+            '<div class="kf-menu-ico">🤖</div>' +
+            '<div>' +
+              '<div class="kf-row-title">AI記帳設定（Gemini API）</div>' +
+              '<div class="kf-row-sub">' + (state.settings.geminiApiKey ? 'APIキー設定済み' : '未設定（任意）') + '</div>' +
+            '</div>' +
+          '</div>' +
+          '<span class="kf-menu-chev">›</span>' +
+        '</button>' +
+
+        '<button type="button" class="kf-menu-item" data-action="open-modal" data-modal="backup">' +
+          '<div class="kf-menu-item-left">' +
+            '<div class="kf-menu-ico">📤</div>' +
+            '<div>' +
+              '<div class="kf-row-title">CSV出力・データバックアップ</div>' +
+              '<div class="kf-row-sub">バックアップ保存・復元</div>' +
+            '</div>' +
+          '</div>' +
+          '<span class="kf-menu-chev">›</span>' +
+        '</button>' +
+
+        '<button type="button" class="kf-menu-item" data-action="confirm-reset-non-fixed">' +
+          '<div class="kf-menu-item-left">' +
+            '<div class="kf-menu-ico" style="background:var(--rose-soft);">🔄</div>' +
+            '<div>' +
+              '<div class="kf-row-title text-rose">固定費以外をリセット</div>' +
+              '<div class="kf-row-sub">固定費を残して収入・変動支出をすべて消去</div>' +
+            '</div>' +
+          '</div>' +
+          '<span class="kf-menu-chev">›</span>' +
+        '</button>' +
+      '</div>'
+    );
+  }
+
+  // ---------- BOTTOM NAVIGATION ----------
+
+  function renderNav() {
+    const inv = Investments.getInvestmentSummary(state.store);
+    return (
+      '<nav class="kf-nav" aria-label="メインナビゲーション">' +
+        '<div class="kf-nav-inner">' +
+          '<button type="button" class="kf-nav-btn ' + (state.activeTab === 'home' ? 'active' : '') + '" data-action="go-tab" data-tab="home">' +
+            '<span class="ico">🏠</span><span>ホーム</span>' +
+          '</button>' +
+          '<button type="button" class="kf-nav-btn ' + (state.activeTab === 'ledger' ? 'active' : '') + '" data-action="go-tab" data-tab="ledger">' +
+            '<span class="ico">📒</span><span>明細</span>' +
+          '</button>' +
+          '<button type="button" class="kf-nav-fab" data-action="go-tab" data-tab="input" aria-label="記帳">＋</button>' +
+          '<button type="button" class="kf-nav-btn ' + (state.activeTab === 'accounts' ? 'active' : '') + '" data-action="go-tab" data-tab="accounts">' +
+            (inv.needsFridayPrompt ? '<span class="kf-nav-dot"></span>' : '') +
+            '<span class="ico">🏦</span><span>口座・資産</span>' +
+          '</button>' +
+          '<button type="button" class="kf-nav-btn ' + (state.activeTab === 'menu' ? 'active' : '') + '" data-action="go-tab" data-tab="menu">' +
+            '<span class="ico">☰</span><span>メニュー</span>' +
+          '</button>' +
+        '</div>' +
+      '</nav>'
+    );
+  }
+
+  // ---------- MODALS ----------
+
+  function renderModal() {
+    if (!state.modal) return '';
+    const m = state.modal;
+    let title = '';
+    let content = '';
+
+    if (m.type === 'account') {
+      const existing = m.data && m.data.id ? getAccountById(m.data.id) : null;
+      const accType = existing ? existing.type : (m.data && m.data.accType) || 'bank';
+      const typeLabel = accType === 'bank' ? '銀行口座' : accType === 'reserve' ? '積立口座' : '現金・電子マネー';
+      title = existing ? typeLabel + 'の編集' : typeLabel + 'を登録';
+      const presets = accType === 'bank'
+        ? ['みなと銀行', 'JAバンク', '三井住友銀行', '楽天銀行', '住信SBIネット銀行', 'ゆうちょ銀行']
+        : accType === 'reserve'
+          ? ['旅行積立', '家電積立', '特別費積立', '教育資金']
+          : ['現金', 'PayPay', '楽天ペイ', 'Suica'];
+
+      content =
+        '<form id="kf-modal-account-form">' +
+          '<input type="hidden" name="id" value="' + esc(existing ? existing.id : '') + '"/>' +
+          '<input type="hidden" name="type" value="' + esc(accType) + '"/>' +
+          (!existing
+            ? '<div class="kf-flex-gap" style="margin-bottom:10px;">' +
+                presets.map(function (p) {
+                  return '<button type="button" class="kf-chip" data-action="fill-input" data-target="kf-acc-name" data-val="' + esc(p) + '">＋ ' + esc(p) + '</button>';
+                }).join('') +
+              '</div>'
+            : '') +
+          '<div class="kf-field">' +
+            '<label>' + typeLabel + '名</label>' +
+            '<input type="text" id="kf-acc-name" name="name" class="kf-input" required placeholder="例: 楽天銀行" value="' + esc(existing ? existing.name : '') + '"/>' +
+          '</div>' +
+          '<div class="kf-field">' +
+            '<label>現在残高（円）</label>' +
+            '<input type="number" inputmode="numeric" name="balance" class="kf-input num" required value="' + esc(existing ? existing.balance : 0) + '"/>' +
+          '</div>' +
+          '<div class="kf-flex-gap kf-mt-12">' +
+            '<button type="submit" class="kf-btn kf-btn-primary" style="flex:1;">保存する</button>' +
+            (existing
+              ? '<button type="button" class="kf-btn kf-btn-danger-soft" data-action="delete-account" data-id="' + esc(existing.id) + '">削除</button>'
+              : '') +
+          '</div>' +
+        '</form>';
+    }
+
+    else if (m.type === 'card') {
+      const existing = m.data && m.data.id ? getAccountById(m.data.id) : null;
+      const banks = (state.store.accounts || []).filter(function (a) { return a.type === 'bank'; });
+      title = existing ? 'クレジットカード編集' : 'クレジットカードを登録';
+      const presets = ['楽天カード', '三井住友カード', 'PayPayカード', 'イオンカード', 'dカード'];
+
+      const dayOptions = function (selected) {
+        let opts = '<option value="31" ' + (Number(selected) >= 31 ? 'selected' : '') + '>月末</option>';
+        for (let d = 1; d <= 28; d++) {
+          opts += '<option value="' + d + '" ' + (Number(selected) === d ? 'selected' : '') + '>' + d + '日</option>';
+        }
+        return opts;
+      };
+
+      const curClosing = existing ? existing.closingDay : 31;
+      const curOffset = existing && typeof existing.paymentMonthOffset === 'number' ? existing.paymentMonthOffset : 1;
+      const curPay = existing ? existing.paymentDay : 27;
+      const curBank = existing ? existing.linkedBankAccountId : (banks[0] ? banks[0].id : '');
+
+      content =
+        '<form id="kf-modal-card-form">' +
+          '<input type="hidden" name="id" value="' + esc(existing ? existing.id : '') + '"/>' +
+          (!existing
+            ? '<div class="kf-flex-gap" style="margin-bottom:10px;">' +
+                presets.map(function (p) {
+                  return '<button type="button" class="kf-chip" data-action="fill-input" data-target="kf-card-name" data-val="' + esc(p) + '">＋ ' + esc(p) + '</button>';
+                }).join('') +
+              '</div>'
+            : '') +
+          '<div class="kf-field">' +
+            '<label>カード名</label>' +
+            '<input type="text" id="kf-card-name" name="name" class="kf-input" required placeholder="例: 楽天カード" value="' + esc(existing ? existing.name : '') + '"/>' +
+          '</div>' +
+          '<div class="kf-field">' +
+            '<label>引き落とし口座（銀行口座）</label>' +
+            '<select name="linkedBankAccountId" class="kf-select">' +
+              (banks.length === 0
+                ? '<option value="">先に銀行口座を登録してください</option>'
+                : banks.map(function (b) {
+                    return '<option value="' + esc(b.id) + '" ' + (b.id === curBank ? 'selected' : '') + '>🏦 ' + esc(b.name) + '（残高 ' + yen(b.balance) + '）</option>';
+                  }).join('')) +
+            '</select>' +
+          '</div>' +
+          '<div class="kf-grid-2">' +
+            '<div class="kf-field">' +
+              '<label>毎月の締め日</label>' +
+              '<select name="closingDay" class="kf-select">' + dayOptions(curClosing) + '</select>' +
+            '</div>' +
+            '<div class="kf-field">' +
+              '<label>引き落とし月</label>' +
+              '<select name="paymentMonthOffset" class="kf-select">' +
+                '<option value="0" ' + (curOffset === 0 ? 'selected' : '') + '>当月</option>' +
+                '<option value="1" ' + (curOffset === 1 ? 'selected' : '') + '>翌月</option>' +
+                '<option value="2" ' + (curOffset === 2 ? 'selected' : '') + '>翌々月</option>' +
+              '</select>' +
+            '</div>' +
+          '</div>' +
+          '<div class="kf-field">' +
+            '<label>引き落とし日</label>' +
+            '<select name="paymentDay" class="kf-select">' + dayOptions(curPay) + '</select>' +
+          '</div>' +
+          (!existing
+            ? '<details class="kf-details" style="margin-bottom:12px;">' +
+                '<summary>初期利用額を入力する（任意）</summary>' +
+                '<div class="kf-grid-2 kf-mt-8">' +
+                  '<div class="kf-field" style="margin:0;">' +
+                    '<label>次回確定分（締め済）</label>' +
+                    '<input type="number" inputmode="numeric" name="initialClosed" class="kf-input num" value="0"/>' +
+                  '</div>' +
+                  '<div class="kf-field" style="margin:0;">' +
+                    '<label>締め日以降の利用額</label>' +
+                    '<input type="number" inputmode="numeric" name="initialPost" class="kf-input num" value="0"/>' +
+                  '</div>' +
+                '</div>' +
+              '</details>'
+            : '') +
+          '<div class="kf-row-sub" style="margin-bottom:12px;">※ 引き落とし日になると、登録口座から<strong>締め日までの累計加算分のみ</strong>を自動引き落とし＆リセットします。</div>' +
+          '<div class="kf-flex-gap">' +
+            '<button type="submit" class="kf-btn kf-btn-primary" style="flex:1;">保存する</button>' +
+            (existing
+              ? '<button type="button" class="kf-btn kf-btn-danger-soft" data-action="delete-account" data-id="' + esc(existing.id) + '">削除</button>'
+              : '') +
+          '</div>' +
+        '</form>';
+    }
+
+    else if (m.type === 'friday-snapshot') {
+      const inv = Investments.getInvestmentSummary(state.store);
+      const existingSnap = m.data && m.data.snapId
+        ? inv.snapshots.find(function (s) { return s.id === m.data.snapId; })
+        : null;
+      const baseSnap = existingSnap || inv.latestSnapshot;
+      const defaultDate = existingSnap ? existingSnap.date : inv.latestFriday;
+
+      title = existingSnap ? '金曜記録の編集' : '📅 金曜日の資産合計を記録';
+      content =
+        '<form id="kf-modal-friday-form">' +
+          '<input type="hidden" name="id" value="' + esc(existingSnap ? existingSnap.id : '') + '"/>' +
+          '<div class="kf-field">' +
+            '<label>記録日（毎週金曜日）</label>' +
+            '<input type="date" name="date" class="kf-input" value="' + esc(defaultDate) + '" required/>' +
+          '</div>' +
+          '<div class="kf-row-sub" style="margin-bottom:10px;">変動した金額を足した<strong>それぞれの現在の合計金額</strong>を入力してください（「±変動額を足す」でも計算できます）。</div>' +
+
+          inv.items.map(function (it) {
+            const acc = it.account;
+            const val = existingSnap
+              ? Investments.getSnapshotValueForAccount(existingSnap, acc)
+              : it.value;
+            const prevVal = baseSnap ? Investments.getSnapshotValueForAccount(baseSnap, acc) : null;
+            const inputId = 'kf-fri-' + acc.id;
+            return (
+              '<div class="kf-field">' +
+                '<label>' + esc(acc.icon || '📈') + ' ' + esc(acc.name) + (it.monthsCount > 0 ? '（累計 ' + esc(it.durationLabel) + '）' : '') + '</label>' +
+                '<input type="number" inputmode="numeric" id="' + esc(inputId) + '" name="val_' + esc(acc.id) + '" class="kf-input num" value="' + esc(val) + '" required/>' +
+                '<div class="kf-flex-gap" style="margin-top:4px;">' +
+                  '<span class="kf-row-sub">元本 ' + yen(it.principal) + (prevVal !== null ? ' / 前回 ' + yen(prevVal) : '') + '</span>' +
+                  '<button type="button" class="kf-link-btn" data-action="apply-delta" data-target="' + esc(inputId) + '">±変動額を足す</button>' +
+                '</div>' +
+              '</div>'
+            );
+          }).join('') +
+
+          '<div class="kf-field">' +
+            '<label>メモ（任意）</label>' +
+            '<input type="text" name="memo" class="kf-input" placeholder="例: 米国株好調" value="' + esc(existingSnap ? existingSnap.memo : '') + '"/>' +
+          '</div>' +
+
+          '<div class="kf-flex-gap kf-mt-12">' +
+            '<button type="submit" class="kf-btn kf-btn-indigo" style="flex:1;">チャートに記録する</button>' +
+            (existingSnap
+              ? '<button type="button" class="kf-btn kf-btn-danger-soft" data-action="delete-friday-snap" data-id="' + esc(existingSnap.id) + '">削除</button>'
+              : '') +
+          '</div>' +
+        '</form>';
+    }
+
+    else if (m.type === 'inv-account') {
+      const inv = Investments.getInvestmentSummary(state.store);
+      const existingItem = m.data && m.data.invId
+        ? inv.items.find(function (it) { return it.account.id === m.data.invId; })
+        : null;
+      const acc = existingItem ? existingItem.account : null;
+      const group = acc ? acc.group : (m.data && m.data.group === 'ideco' ? 'ideco' : 'nisa');
+      const mode = acc ? acc.mode : (group === 'ideco' ? 'recurring' : 'recurring');
+      const rules = state.store.recurringRules || [];
+      const pastMonthsTotal = acc ? acc.pastMonthsOffset : 0;
+      const pastYears = Math.floor(pastMonthsTotal / 12);
+      const pastRemMonths = pastMonthsTotal % 12;
+
+      title = acc ? (acc.name + ' の設定') : '＋ NISA・投資口座を追加';
+      content =
+        '<form id="kf-modal-inv-account-form">' +
+          '<input type="hidden" name="id" value="' + esc(acc ? acc.id : '') + '"/>' +
+          '<div class="kf-grid-2">' +
+            '<div class="kf-field">' +
+              '<label>口座グループ</label>' +
+              '<select name="group" class="kf-select">' +
+                '<option value="nisa" ' + (group === 'nisa' ? 'selected' : '') + '>📈 NISA</option>' +
+                '<option value="ideco" ' + (group === 'ideco' ? 'selected' : '') + '>🛡️ iDeCo</option>' +
+              '</select>' +
+            '</div>' +
+            '<div class="kf-field">' +
+              '<label>運用タイプ</label>' +
+              '<select name="mode" class="kf-select">' +
+                '<option value="recurring" ' + (mode === 'recurring' ? 'selected' : '') + '>定期積立</option>' +
+                '<option value="lump" ' + (mode === 'lump' ? 'selected' : '') + '>定額（先入れ）</option>' +
+              '</select>' +
+            '</div>' +
+          '</div>' +
+          '<div class="kf-field">' +
+            '<label>口座名</label>' +
+            '<input type="text" name="name" class="kf-input" required placeholder="例: NISA④（成長投資枠）" value="' + esc(acc ? acc.name : '') + '"/>' +
+          '</div>' +
+          '<div class="kf-field">' +
+            '<label>連動する固定費ルール（毎月自動加算）</label>' +
+            '<select name="linkedRuleId" class="kf-select">' +
+              '<option value="">連動なし（手動・先入れ元本のみ）</option>' +
+              rules.map(function (r) {
+                return '<option value="' + esc(r.id) + '" ' + (acc && acc.linkedRuleId === r.id ? 'selected' : '') + '>' + esc(r.name) + '（毎月 ' + yen(r.amount) + '）</option>';
+              }).join('') +
+            '</select>' +
+          '</div>' +
+          '<div style="font-size:12px;font-weight:900;color:var(--navy);margin:6px 0 6px;">📅 これまでの累計期間（すでに続けている年数・月数）</div>' +
+          '<div class="kf-grid-2">' +
+            '<div class="kf-field">' +
+              '<label>年数（年）</label>' +
+              '<input type="number" inputmode="numeric" name="pastYears" class="kf-input num" min="0" max="50" value="' + esc(pastYears) + '"/>' +
+            '</div>' +
+            '<div class="kf-field">' +
+              '<label>月数（か月）</label>' +
+              '<input type="number" inputmode="numeric" name="pastRemMonths" class="kf-input num" min="0" max="11" value="' + esc(pastRemMonths) + '"/>' +
+            '</div>' +
+          '</div>' +
+          (existingItem && existingItem.executedMonths > 0
+            ? '<div class="kf-row-sub" style="margin-bottom:10px;">※ アプリ内の固定費自動計上（' + existingItem.executedMonths + 'か月分）が自動で合算されます</div>'
+            : '') +
+          '<div class="kf-field">' +
+            '<label>これまでの累計元本 / 先入れ元本（円）</label>' +
+            '<input type="number" inputmode="numeric" name="pastPrincipalOffset" class="kf-input num" min="0" value="' + esc(acc ? acc.pastPrincipalOffset : 0) + '"/>' +
+          '</div>' +
+          '<div class="kf-flex-gap kf-mt-12">' +
+            '<button type="submit" class="kf-btn kf-btn-primary" style="flex:1;">保存する</button>' +
+            (acc && inv.accounts.length > 1
+              ? '<button type="button" class="kf-btn kf-btn-danger-soft" data-action="delete-inv-account" data-id="' + esc(acc.id) + '">削除</button>'
+              : '') +
+          '</div>' +
+        '</form>';
+    }
+
+    else if (m.type === 'tx-edit') {
+      const tx = (state.store.transactions || []).find(function (t) { return t.id === m.data.txId; });
+      if (!tx) return '';
+      const cats = state.store.categoryGroups || [];
+      const accs = state.store.accounts || [];
+      title = '明細の編集';
+      content =
+        '<form id="kf-modal-tx-form">' +
+          '<input type="hidden" name="id" value="' + esc(tx.id) + '"/>' +
+          '<div class="kf-grid-2">' +
+            '<div class="kf-field">' +
+              '<label>日付</label>' +
+              '<input type="date" name="date" class="kf-input" value="' + esc(tx.date) + '" required/>' +
+            '</div>' +
+            '<div class="kf-field">' +
+              '<label>金額（円）</label>' +
+              '<input type="number" inputmode="numeric" name="amount" class="kf-input num" value="' + esc(tx.amount) + '" required/>' +
+            '</div>' +
+          '</div>' +
+          '<div class="kf-field">' +
+            '<label>メモ・内容</label>' +
+            '<input type="text" name="description" class="kf-input" value="' + esc(tx.description || '') + '"/>' +
+          '</div>' +
+          (tx.type !== 'transfer'
+            ? '<div class="kf-field">' +
+                '<label>カテゴリ</label>' +
+                '<select name="category" class="kf-select">' +
+                  cats.map(function (c) {
+                    return '<option value="' + esc(c.name) + '" ' + (c.name === tx.category ? 'selected' : '') + '>' + esc(c.icon + ' ' + c.name) + '</option>';
+                  }).join('') +
+                '</select>' +
+              '</div>'
+            : '') +
+          (tx.type === 'expense'
+            ? '<div class="kf-field">' +
+                '<label>支払元</label>' +
+                '<select name="fromAccountId" class="kf-select">' +
+                  accs.filter(function (a) { return a.type !== 'reserve'; }).map(function (a) {
+                    return '<option value="' + esc(a.id) + '" ' + (a.id === tx.fromAccountId ? 'selected' : '') + '>' + esc(a.icon + ' ' + a.name) + '</option>';
+                  }).join('') +
+                '</select>' +
+              '</div>'
+            : '') +
+          '<div class="kf-flex-gap kf-mt-12">' +
+            '<button type="submit" class="kf-btn kf-btn-primary" style="flex:1;">変更を保存</button>' +
+            '<button type="button" class="kf-btn kf-btn-danger-soft" data-action="delete-tx" data-id="' + esc(tx.id) + '">削除</button>' +
+          '</div>' +
+        '</form>';
+    }
+
+    else if (m.type === 'fixed-list') {
+      const rules = state.store.recurringRules || [];
+      title = '📅 固定費の管理';
+      content =
+        '<div class="kf-flex-between" style="margin-bottom:12px;">' +
+          '<span class="kf-row-sub">毎月自動で計上される固定費・積立です</span>' +
+          '<button type="button" class="kf-btn kf-btn-primary kf-btn-sm" data-action="open-fixed-edit">＋ 固定費追加</button>' +
+        '</div>' +
+        '<div class="kf-list">' +
+          rules.map(function (r) {
+            const acc = getAccountById(r.fromAccountId);
+            return (
+              '<button type="button" class="kf-row" style="' + (r.isActive ? '' : 'opacity:0.5;') + '" data-action="open-fixed-edit" data-ruleid="' + esc(r.id) + '">' +
+                '<div class="kf-row-left">' +
+                  '<div class="kf-icon-box">' + esc(getCategoryIcon(r.category)) + '</div>' +
+                  '<div>' +
+                    '<div class="kf-row-title">' + esc(r.name) + (r.isActive ? '' : '（停止中）') + '</div>' +
+                    '<div class="kf-row-sub">毎月' + r.dayOfMonth + '日・' + esc(acc ? acc.name : '') + '</div>' +
+                  '</div>' +
+                '</div>' +
+                '<div class="kf-row-right"><div class="kf-row-amount num">' + yen(r.amount) + '</div></div>' +
+              '</button>'
+            );
+          }).join('') +
+        '</div>';
+    }
+
+    else if (m.type === 'fixed-edit') {
+      const rule = m.data && m.data.ruleId
+        ? (state.store.recurringRules || []).find(function (r) { return r.id === m.data.ruleId; })
+        : null;
+      const banks = (state.store.accounts || []).filter(function (a) { return a.type !== 'reserve'; });
+      const reserves = (state.store.accounts || []).filter(function (a) { return a.type === 'reserve'; });
+      const cats = (state.store.categoryGroups || []).filter(function (c) { return c.type !== 'income'; });
+      title = rule ? '固定費の編集' : '固定費を追加';
+      content =
+        '<form id="kf-modal-fixed-form">' +
+          '<input type="hidden" name="id" value="' + esc(rule ? rule.id : '') + '"/>' +
+          '<div class="kf-field"><label>固定費名</label><input type="text" name="name" class="kf-input" required value="' + esc(rule ? rule.name : '') + '" placeholder="例: スマホ代"/></div>' +
+          '<div class="kf-grid-2">' +
+            '<div class="kf-field"><label>金額（円）</label><input type="number" inputmode="numeric" name="amount" class="kf-input num" required value="' + esc(rule ? rule.amount : '') + '"/></div>' +
+            '<div class="kf-field"><label>毎月の計上日</label><input type="number" inputmode="numeric" name="dayOfMonth" class="kf-input num" min="1" max="28" value="' + esc(rule ? rule.dayOfMonth : 1) + '"/></div>' +
+          '</div>' +
+          '<div class="kf-field"><label>カテゴリ</label><select name="category" class="kf-select">' +
+            cats.map(function (c) {
+              return '<option value="' + esc(c.name) + '" ' + (rule && rule.category === c.name ? 'selected' : '') + '>' + esc(c.icon + ' ' + c.name) + '</option>';
+            }).join('') +
+          '</select></div>' +
+          '<div class="kf-field"><label>引き落とし元口座</label><select name="fromAccountId" class="kf-select">' +
+            banks.map(function (b) {
+              return '<option value="' + esc(b.id) + '" ' + (rule && rule.fromAccountId === b.id ? 'selected' : '') + '>' + esc(b.icon + ' ' + b.name) + '</option>';
+            }).join('') +
+          '</select></div>' +
+          '<div class="kf-field"><label>積立先口座（積立の場合のみ選択）</label><select name="toReserveAccountId" class="kf-select">' +
+            '<option value="">なし（通常の固定支出）</option>' +
+            reserves.map(function (r) {
+              return '<option value="' + esc(r.id) + '" ' + (rule && rule.toReserveAccountId === r.id ? 'selected' : '') + '>' + esc(r.icon + ' ' + r.name) + '</option>';
+            }).join('') +
+          '</select></div>' +
+          '<label style="display:flex;align-items:center;gap:8px;font-weight:800;margin-bottom:12px;">' +
+            '<input type="checkbox" name="isActive" ' + (!rule || rule.isActive ? 'checked' : '') + '/> 有効にする' +
+          '</label>' +
+          '<div class="kf-flex-gap">' +
+            '<button type="submit" class="kf-btn kf-btn-primary" style="flex:1;">保存する</button>' +
+            (rule ? '<button type="button" class="kf-btn kf-btn-danger-soft" data-action="delete-fixed" data-id="' + esc(rule.id) + '">削除</button>' : '') +
+          '</div>' +
+        '</form>';
+    }
+
+    else if (m.type === 'analytics') {
+      const stats = computeMonthMetrics(state.selectedMonth);
+      const entries = Object.keys(stats.byCategory)
+        .map(function (k) { return { name: k, amount: stats.byCategory[k] }; })
+        .sort(function (a, b) { return b.amount - a.amount; });
+      const maxAmt = entries.length > 0 ? entries[0].amount : 1;
+
+      title = '📊 支出分析・予算（' + fmtMonthJP(state.selectedMonth) + '）';
+      content =
+        '<form id="kf-modal-budget-form" class="kf-field" style="margin-bottom:16px;">' +
+          '<label>今月の変動費予算（円）</label>' +
+          '<div class="kf-flex-gap">' +
+            '<input type="number" inputmode="numeric" name="monthlyBudget" class="kf-input num" style="flex:1;" value="' + esc(state.settings.monthlyBudget || 0) + '"/>' +
+            '<button type="submit" class="kf-btn kf-btn-navy kf-btn-sm">保存</button>' +
+          '</div>' +
+        '</form>' +
+        '<div style="font-size:13px;font-weight:900;color:var(--navy);margin-bottom:10px;">カテゴリ別支出（合計 ' + yen(stats.totalExpense) + '）</div>' +
+        (entries.length === 0
+          ? '<div class="kf-empty">この月の支出データがありません</div>'
+          : entries.map(function (e) {
+              const pct = Math.round((e.amount / maxAmt) * 100);
+              return (
+                '<div style="margin-bottom:10px;">' +
+                  '<div class="kf-flex-between" style="font-size:12.5px;font-weight:800;">' +
+                    '<span>' + esc(getCategoryIcon(e.name) + ' ' + e.name) + '</span>' +
+                    '<span class="num">' + yen(e.amount) + '</span>' +
+                  '</div>' +
+                  '<div class="kf-progress-track"><div class="kf-progress-fill" style="width:' + pct + '%;background:var(--orange);"></div></div>' +
+                '</div>'
+              );
+            }).join(''));
+    }
+
+    else if (m.type === 'categories') {
+      const cats = state.store.categoryGroups || [];
+      title = '🏷️ カテゴリの編集';
+      content =
+        '<form id="kf-modal-cat-form" class="kf-flex-gap" style="margin-bottom:12px;">' +
+          '<input type="text" name="icon" class="kf-input" style="width:54px;text-align:center;" value="🏷️"/>' +
+          '<input type="text" name="name" class="kf-input" style="flex:1;" placeholder="新しいカテゴリ名" required/>' +
+          '<button type="submit" class="kf-btn kf-btn-primary kf-btn-sm">追加</button>' +
+        '</form>' +
+        '<div class="kf-list">' +
+          cats.map(function (c) {
+            return (
+              '<div class="kf-row" style="cursor:default;">' +
+                '<div class="kf-row-left"><div class="kf-icon-box">' + esc(c.icon) + '</div><div class="kf-row-title">' + esc(c.name) + '</div></div>' +
+                '<button type="button" class="kf-btn kf-btn-danger-soft kf-btn-sm" data-action="delete-cat" data-id="' + esc(c.id) + '">削除</button>' +
+              '</div>'
+            );
+          }).join('') +
+        '</div>';
+    }
+
+    else if (m.type === 'ai-settings') {
+      title = '🤖 AI記帳設定（Gemini API）';
+      content =
+        '<form id="kf-modal-ai-settings-form">' +
+          '<div class="kf-field">' +
+            '<label>Gemini APIキー</label>' +
+            '<input type="password" name="geminiApiKey" class="kf-input" placeholder="AIza..." value="' + esc(state.settings.geminiApiKey || '') + '"/>' +
+          '</div>' +
+          '<div class="kf-field">' +
+            '<label>使用モデル</label>' +
+            '<input type="text" name="geminiModel" class="kf-input" value="' + esc(state.settings.geminiModel || 'gemini-2.5-flash') + '"/>' +
+          '</div>' +
+          '<button type="submit" class="kf-btn kf-btn-primary kf-btn-block">設定を保存</button>' +
+        '</form>';
+    }
+
+    else if (m.type === 'ai-input') {
+      title = '🤖 AIテキスト記帳';
+      content =
+        (!state.settings.geminiApiKey
+          ? '<div class="kf-banner kf-banner-amber" style="margin-bottom:12px;">先に「メニュー → AI記帳設定」からGemini APIキーを設定してください。</div>'
+          : '') +
+        '<form id="kf-modal-ai-parse-form">' +
+          '<div class="kf-field">' +
+            '<label>文章でまとめて入力（例：スーパーで2380円カード払い、コンビニで420円PayPay）</label>' +
+            '<textarea name="prompt" rows="3" class="kf-input" style="min-height:86px;" placeholder="例：昨日ハローズで3200円クレジット払い" required></textarea>' +
+          '</div>' +
+          '<button type="submit" class="kf-btn kf-btn-indigo kf-btn-block" id="kf-ai-submit-btn">AIで解析して記帳</button>' +
+        '</form>';
+    }
+
+    else if (m.type === 'backup') {
+      title = '📤 CSV出力・データバックアップ';
+      content =
+        '<div class="kf-list">' +
+          '<button type="button" class="kf-btn kf-btn-emerald kf-btn-block" data-action="export-csv">📊 明細をCSVダウンロード</button>' +
+          '<button type="button" class="kf-btn kf-btn-navy kf-btn-block" data-action="export-json">💾 全データをJSONバックアップ</button>' +
+          '<label class="kf-btn kf-btn-outline kf-btn-block" style="cursor:pointer;">' +
+            '📂 バックアップJSONから復元' +
+            '<input type="file" id="kf-import-json" accept="application/json" style="display:none;"/>' +
+          '</label>' +
+        '</div>';
+    }
+
+    return (
+      '<div class="kf-modal-backdrop" id="kf-modal-backdrop">' +
+        '<div class="kf-modal" role="dialog" aria-modal="true">' +
+          '<div class="kf-modal-head">' +
+            '<div class="kf-modal-title">' + title + '</div>' +
+            '<button type="button" class="kf-modal-close" data-action="close-modal" aria-label="閉じる">✕</button>' +
+          '</div>' +
+          content +
+        '</div>' +
+      '</div>'
+    );
+  }
+
+  // ---------- Main Render ----------
+
+  function render() {
+    const root = document.getElementById('root');
+    if (!root) return;
+
+    let mainHtml = '';
+    if (state.activeTab === 'home') mainHtml = renderHome();
+    else if (state.activeTab === 'ledger') mainHtml = renderLedger();
+    else if (state.activeTab === 'input') mainHtml = renderInput();
+    else if (state.activeTab === 'accounts') mainHtml = renderAccountsTab();
+    else if (state.activeTab === 'menu') mainHtml = renderMenu();
+
+    root.innerHTML =
+      '<div class="kf-shell">' +
+        renderHeader() +
+        '<main class="kf-main">' + mainHtml + '</main>' +
+        renderNav() +
+        renderModal() +
+      '</div>';
+
+    bindDynamicInputs();
+  }
+
+  function bindDynamicInputs() {
+    const searchEl = document.getElementById('kf-ledger-search');
+    if (searchEl) {
+      searchEl.oninput = function (e) {
+        state.ledgerSearch = e.target.value;
+        const pos = searchEl.selectionStart;
+        render();
+        const again = document.getElementById('kf-ledger-search');
+        if (again) {
+          again.focus();
+          try { again.setSelectionRange(pos, pos); } catch (err) {}
+        }
+      };
+    }
+
+    const amtEl = document.getElementById('kf-in-amount');
+    if (amtEl) amtEl.oninput = function (e) { state.inputForm.amount = e.target.value; };
+    const dateEl = document.getElementById('kf-in-date');
+    if (dateEl) dateEl.onchange = function (e) { state.inputForm.date = e.target.value; };
+    const descEl = document.getElementById('kf-in-desc');
+    if (descEl) descEl.oninput = function (e) { state.inputForm.description = e.target.value; };
+    const fromSel = document.getElementById('kf-in-from-sel');
+    if (fromSel) fromSel.onchange = function (e) { state.inputForm.fromAccountId = e.target.value; };
+    const toSel = document.getElementById('kf-in-to-sel');
+    if (toSel) toSel.onchange = function (e) { state.inputForm.toAccountId = e.target.value; };
+
+    const importJson = document.getElementById('kf-import-json');
+    if (importJson) {
+      importJson.onchange = function (e) {
+        const file = e.target.files && e.target.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = function () {
+          try {
+            const parsed = JSON.parse(String(reader.result));
+            if (!parsed || !Array.isArray(parsed.accounts)) throw new Error('形式が不正です');
+            state.modal = null;
+            commitStore(parsed, 'バックアップから復元しました');
+          } catch (err) {
+            showToast('読み込みに失敗しました: ' + err.message);
+          }
+        };
+        reader.readAsText(file);
+      };
+    }
+  }
+
+  // ---------- Event Delegation ----------
+
+  function handleClick(e) {
+    // Backdrop click closes modal
+    if (e.target && e.target.id === 'kf-modal-backdrop') {
+      state.modal = null;
+      render();
+      return;
+    }
+
+    const btn = e.target.closest('[data-action]');
+    if (!btn) return;
+    const action = btn.getAttribute('data-action');
+
+    if (action === 'go-tab') {
+      state.activeTab = btn.getAttribute('data-tab');
+      state.modal = null;
+      render();
+      window.scrollTo(0, 0);
+    } else if (action === 'go-accounts') {
+      state.activeTab = 'accounts';
+      state.accountsSubTab = btn.getAttribute('data-sub') || 'banks';
+      state.modal = null;
+      render();
+      window.scrollTo(0, 0);
+    } else if (action === 'set-accounts-sub') {
+      state.accountsSubTab = btn.getAttribute('data-sub');
+      render();
+    } else if (action === 'shift-month') {
+      state.selectedMonth = shiftMonth(state.selectedMonth, Number(btn.getAttribute('data-delta')));
+      render();
+    } else if (action === 'set-ledger-filter') {
+      state.ledgerFilter = btn.getAttribute('data-filter');
+      render();
+    } else if (action === 'set-chart-series') {
+      state.chartSeries = btn.getAttribute('data-series');
+      render();
+    } else if (action === 'set-input-type') {
+      state.inputForm.type = btn.getAttribute('data-type');
+      render();
+    } else if (action === 'set-input-cat') {
+      state.inputForm.category = btn.getAttribute('data-cat');
+      state.inputForm.subCategory = '';
+      render();
+    } else if (action === 'set-input-sub') {
+      const sub = btn.getAttribute('data-sub');
+      state.inputForm.subCategory = state.inputForm.subCategory === sub ? '' : sub;
+      render();
+    } else if (action === 'set-input-from') {
+      state.inputForm.fromAccountId = btn.getAttribute('data-id');
+      render();
+    } else if (action === 'set-input-to') {
+      state.inputForm.toAccountId = btn.getAttribute('data-id');
+      render();
+    } else if (action === 'add-quick-amount') {
+      const cur = Number(state.inputForm.amount) || 0;
+      state.inputForm.amount = String(cur + Number(btn.getAttribute('data-val')));
+      render();
+    } else if (action === 'clear-amount') {
+      state.inputForm.amount = '';
+      render();
+    } else if (action === 'close-modal') {
+      state.modal = null;
+      render();
+    } else if (action === 'open-modal') {
+      state.modal = { type: btn.getAttribute('data-modal') };
+      render();
+    } else if (action === 'open-account-modal') {
+      state.modal = {
+        type: 'account',
+        data: {
+          id: btn.getAttribute('data-accid') || '',
+          accType: btn.getAttribute('data-acctype') || 'bank'
+        }
+      };
+      render();
+    } else if (action === 'open-card-modal') {
+      state.modal = {
+        type: 'card',
+        data: { id: btn.getAttribute('data-cardid') || '' }
+      };
+      render();
+    } else if (action === 'open-friday-modal') {
+      state.modal = {
+        type: 'friday-snapshot',
+        data: { snapId: btn.getAttribute('data-snapid') || '' }
+      };
+      render();
+    } else if (action === 'open-inv-account-modal') {
+      state.modal = {
+        type: 'inv-account',
+        data: {
+          invId: btn.getAttribute('data-invid') || '',
+          group: btn.getAttribute('data-group') || 'nisa'
+        }
+      };
+      render();
+    } else if (action === 'open-tx-modal') {
+      state.modal = { type: 'tx-edit', data: { txId: btn.getAttribute('data-txid') } };
+      render();
+    } else if (action === 'open-fixed-edit') {
+      state.modal = { type: 'fixed-edit', data: { ruleId: btn.getAttribute('data-ruleid') || '' } };
+      render();
+    } else if (action === 'open-ai-input') {
+      state.modal = { type: 'ai-input' };
+      render();
+    } else if (action === 'open-gas-modal') {
+      if (typeof window.openKakeiGasSyncModal === 'function') {
+        window.openKakeiGasSyncModal();
+      } else {
+        showToast('レシート自動反映モジュールを読み込み中です');
+      }
+    } else if (action === 'fill-input') {
+      const target = document.getElementById(btn.getAttribute('data-target'));
+      if (target) target.value = btn.getAttribute('data-val');
+    } else if (action === 'apply-delta') {
+      const target = document.getElementById(btn.getAttribute('data-target'));
+      if (!target) return;
+      const cur = Number(target.value) || 0;
+      const deltaStr = window.prompt('前回（' + yen(cur) + '）からの増減額を入力してください（例: 2500 または -1200）', '');
+      if (deltaStr === null || deltaStr.trim() === '') return;
+      const delta = Number(deltaStr.replace(/,/g, ''));
+      if (isNaN(delta)) {
+        showToast('数値を入力してください');
+        return;
+      }
+      target.value = String(Math.max(0, Math.round(cur + delta)));
+    } else if (action === 'manual-card-settle') {
+      const cardId = btn.getAttribute('data-cardid');
+      const card = getAccountById(cardId);
+      if (!card) return;
+      const s = CardBilling.getCardSummary(card, state.store.transactions, CardBilling.todayYMD());
+      if (s.closedTotalAmount <= 0) {
+        showToast('締め日までの確定分は ¥0 です（締め日以降の利用額は次回に繰り越されます）');
+        return;
+      }
+      const bank = getAccountById(card.linkedBankAccountId);
+      const ok = window.confirm(
+        card.name + ' の締め日までの確定分 ' + yen(s.closedTotalAmount) + ' を\n' +
+        (bank ? bank.name : '銀行口座') + ' から引き落とし、確定分のみリセットしますか？\n' +
+        '（※締め日以降の利用額 ' + yen(s.postClosingAmount) + ' は残ります）'
+      );
+      if (!ok) return;
+      const res = CardBilling.processCardWithdrawals(state.store, CardBilling.todayYMD(), { manualCardId: cardId });
+      if (res.settlements.length > 0) {
+        commitStore(res.store, '💳 ' + card.name + ' の確定分 ' + yen(s.closedTotalAmount) + ' を引き落としました');
+      } else {
+        showToast('引き落とし対象の銀行口座が見つかりません');
+      }
+    } else if (action === 'delete-account') {
+      const id = btn.getAttribute('data-id');
+      const acc = getAccountById(id);
+      if (!acc || !window.confirm('「' + acc.name + '」を削除しますか？')) return;
+      const next = Object.assign({}, state.store, {
+        accounts: state.store.accounts.filter(function (a) { return a.id !== id; })
+      });
+      state.modal = null;
+      commitStore(next, '「' + acc.name + '」を削除しました');
+    } else if (action === 'delete-friday-snap') {
+      const id = btn.getAttribute('data-id');
+      if (!window.confirm('この金曜記録を削除しますか？')) return;
+      const next = Investments.deleteWeeklySnapshot(state.store, id);
+      state.modal = null;
+      commitStore(next, '金曜記録を削除しました');
+    } else if (action === 'delete-inv-account') {
+      const id = btn.getAttribute('data-id');
+      const curList = Investments.normalizeInvestmentAccounts(state.store);
+      const target = curList.find(function (a) { return a.id === id; });
+      if (!target || !window.confirm('「' + target.name + '」を削除しますか？')) return;
+      const nextList = curList.filter(function (a) { return a.id !== id; });
+      state.modal = null;
+      commitStore(Object.assign({}, state.store, { investmentAccounts: nextList }), '「' + target.name + '」を削除しました');
+    } else if (action === 'delete-tx') {
+      const id = btn.getAttribute('data-id');
+      const tx = (state.store.transactions || []).find(function (t) { return t.id === id; });
+      if (!tx || !window.confirm('この明細を削除しますか？')) return;
+      let nextAccounts = StoreAPI.applyTransactionToAccounts(state.store.accounts, tx, -1);
+      const nextTxs = state.store.transactions.filter(function (t) { return t.id !== id; });
+      // Sync credit card balance accurately
+      nextAccounts = nextAccounts.map(function (a) {
+        if (a.type === 'credit_card') {
+          return Object.assign({}, a, {
+            balance: CardBilling.getCardSummary(a, nextTxs, CardBilling.todayYMD()).totalUnsettled
+          });
+        }
+        return a;
+      });
+      state.modal = null;
+      commitStore(Object.assign({}, state.store, { accounts: nextAccounts, transactions: nextTxs }), '明細を削除しました');
+    } else if (action === 'delete-fixed') {
+      const id = btn.getAttribute('data-id');
+      if (!window.confirm('この固定費ルールを削除しますか？')) return;
+      const next = Object.assign({}, state.store, {
+        recurringRules: (state.store.recurringRules || []).filter(function (r) { return r.id !== id; })
+      });
+      state.modal = { type: 'fixed-list' };
+      commitStore(next, '固定費を削除しました');
+    } else if (action === 'delete-cat') {
+      const id = btn.getAttribute('data-id');
+      if (!window.confirm('このカテゴリを削除しますか？')) return;
+      const next = Object.assign({}, state.store, {
+        categoryGroups: (state.store.categoryGroups || []).filter(function (c) { return c.id !== id; })
+      });
+      commitStore(next, 'カテゴリを削除しました');
+    } else if (action === 'confirm-reset-non-fixed') {
+      const ok = window.confirm(
+        '固定費（固定費ルールと固定費明細）だけを残して、収入・変動支出の明細をすべて消去します。よろしいですか？'
+      );
+      if (!ok) return;
+      const res = StoreAPI.resetNonFixedTransactions(state.store, CardBilling.todayYMD());
+      commitStore(res.store, '固定費以外の ' + res.removedCount + '件 をリセットしました');
+    } else if (action === 'export-csv') {
+      exportCSV();
+    } else if (action === 'export-json') {
+      exportJSON();
+    }
+  }
+
+  function handleSubmit(e) {
+    const form = e.target;
+    if (!form || typeof form.getAttribute !== 'function') return;
+    const formId = form.getAttribute('id');
+    if (!formId) return;
+    e.preventDefault();
+
+    if (formId === 'kf-input-form') {
+      const f = state.inputForm;
+      const amt = Math.round(Number(f.amount) || 0);
+      if (amt <= 0) {
+        showToast('金額を入力してください');
+        return;
+      }
+      const tx = {
+        id: 'tx-man-' + Date.now(),
+        type: f.type,
+        date: f.date || CardBilling.todayYMD(),
+        amount: amt,
+        fromAccountId: f.type === 'income' ? undefined : f.fromAccountId,
+        toAccountId: f.type === 'expense' ? undefined : f.toAccountId,
+        category: f.type === 'transfer' ? '振替・資金移動' : f.category,
+        subCategory: f.subCategory || '',
+        description: (f.description || '').trim() || (f.type === 'transfer' ? '振替' : f.category),
+        source: 'manual',
+        createdAt: new Date().toISOString()
+      };
+
+      let nextAccounts = StoreAPI.applyTransactionToAccounts(state.store.accounts, tx, 1);
+      const nextTxs = [tx].concat(state.store.transactions || []);
+      let nextStore = Object.assign({}, state.store, { accounts: nextAccounts, transactions: nextTxs });
+
+      // Run card billing sync (handles if user entered a past-cycle card expense)
+      const cardRes = CardBilling.processCardWithdrawals(nextStore, CardBilling.todayYMD());
+      nextStore = cardRes.store;
+
+      state.inputForm.amount = '';
+      state.inputForm.description = '';
+      state.inputForm.subCategory = '';
+      state.selectedMonth = tx.date.slice(0, 7);
+      state.activeTab = 'home';
+
+      let msg = yen(amt) + ' を記帳しました';
+      if (cardRes.settlements.length > 0) {
+        msg += '（カード引落も自動反映）';
+      }
+      commitStore(nextStore, msg);
+    }
+
+    else if (formId === 'kf-modal-account-form') {
+      const fd = new FormData(form);
+      const id = String(fd.get('id') || '');
+      const type = String(fd.get('type') || 'bank');
+      const name = String(fd.get('name') || '').trim();
+      const balance = Math.round(Number(fd.get('balance')) || 0);
+      if (!name) return;
+
+      const iconMap = { bank: '🏦', cash: '👛', emoney: '📱', reserve: '🐖' };
+      const colorMap = { bank: '#059669', cash: '#2563EB', emoney: '#0284C7', reserve: '#64748B' };
+
+      let nextAccounts;
+      if (id) {
+        nextAccounts = state.store.accounts.map(function (a) {
+          return a.id === id ? Object.assign({}, a, { name: name, balance: balance }) : a;
+        });
+      } else {
+        const newAcc = {
+          id: 'acc-' + type + '-' + Date.now(),
+          name: name,
+          type: type,
+          icon: iconMap[type] || '🏦',
+          balance: balance,
+          color: colorMap[type] || '#059669'
+        };
+        nextAccounts = state.store.accounts.concat([newAcc]);
+      }
+      state.modal = null;
+      commitStore(Object.assign({}, state.store, { accounts: nextAccounts }), '「' + name + '」を保存しました');
+    }
+
+    else if (formId === 'kf-modal-card-form') {
+      const fd = new FormData(form);
+      const id = String(fd.get('id') || '');
+      const name = String(fd.get('name') || '').trim();
+      const linkedBankAccountId = String(fd.get('linkedBankAccountId') || '');
+      const closingDay = Number(fd.get('closingDay')) || 31;
+      const paymentMonthOffset = Number(fd.get('paymentMonthOffset'));
+      const paymentDay = Number(fd.get('paymentDay')) || 27;
+      if (!name) return;
+
+      const today = CardBilling.todayYMD();
+      let nextAccounts = state.store.accounts.slice();
+      let nextTxs = state.store.transactions.slice();
+      let cardObj;
+
+      if (id) {
+        nextAccounts = nextAccounts.map(function (a) {
+          if (a.id !== id) return a;
+          cardObj = Object.assign({}, a, {
+            name: name,
+            linkedBankAccountId: linkedBankAccountId,
+            closingDay: closingDay,
+            paymentMonthOffset: isNaN(paymentMonthOffset) ? 1 : paymentMonthOffset,
+            paymentDay: paymentDay
+          });
+          return cardObj;
+        });
+      } else {
+        const newId = 'acc-card-' + Date.now();
+        cardObj = {
+          id: newId,
+          name: name,
+          type: 'credit_card',
+          icon: '💳',
+          balance: 0,
+          linkedBankAccountId: linkedBankAccountId,
+          closingDay: closingDay,
+          paymentMonthOffset: isNaN(paymentMonthOffset) ? 1 : paymentMonthOffset,
+          paymentDay: paymentDay,
+          settledCycles: [],
+          color: '#F59E0B'
+        };
+        nextAccounts.push(cardObj);
+
+        // Optional initial balances (properly dated to closed vs post-closing!)
+        const initClosed = Math.max(0, Math.round(Number(fd.get('initialClosed')) || 0));
+        const initPost = Math.max(0, Math.round(Number(fd.get('initialPost')) || 0));
+        const previewSummary = CardBilling.getCardSummary(cardObj, [], today);
+
+        if (initClosed > 0) {
+          nextTxs.unshift({
+            id: 'tx-card-init-closed-' + Date.now(),
+            type: 'expense',
+            date: previewSummary.lastClosedCycle.closingDate,
+            amount: initClosed,
+            fromAccountId: newId,
+            category: '貯金・その他積立',
+            subCategory: '残高調整',
+            description: name + ' 初期確定残高',
+            source: 'manual',
+            createdAt: new Date().toISOString()
+          });
+        }
+        if (initPost > 0) {
+          nextTxs.unshift({
+            id: 'tx-card-init-post-' + (Date.now() + 1),
+            type: 'expense',
+            date: today,
+            amount: initPost,
+            fromAccountId: newId,
+            category: '貯金・その他積立',
+            subCategory: '残高調整',
+            description: name + ' 締め日以降初期残高',
+            source: 'manual',
+            createdAt: new Date().toISOString()
+          });
+        }
+      }
+
+      let nextStore = Object.assign({}, state.store, { accounts: nextAccounts, transactions: nextTxs });
+      const res = CardBilling.processCardWithdrawals(nextStore, today);
+      state.modal = null;
+      commitStore(res.store, '💳 「' + name + '」を保存しました');
+    }
+
+    else if (formId === 'kf-modal-friday-form') {
+      const fd = new FormData(form);
+      const inv = Investments.getInvestmentSummary(state.store);
+      const values = {};
+      inv.accounts.forEach(function (acc) {
+        values[acc.id] = Number(fd.get('val_' + acc.id)) || 0;
+      });
+      const nextStore = Investments.upsertWeeklySnapshot(state.store, {
+        id: String(fd.get('id') || '') || undefined,
+        date: String(fd.get('date') || ''),
+        values: values,
+        memo: String(fd.get('memo') || '')
+      });
+      state.modal = null;
+      state.activeTab = 'accounts';
+      state.accountsSubTab = 'invest';
+      commitStore(nextStore, '📈 金曜日の資産金額を記録しました');
+    }
+
+    else if (formId === 'kf-modal-inv-account-form') {
+      const fd = new FormData(form);
+      const id = String(fd.get('id') || '');
+      const group = String(fd.get('group') || 'nisa') === 'ideco' ? 'ideco' : 'nisa';
+      const mode = String(fd.get('mode') || 'recurring') === 'lump' ? 'lump' : 'recurring';
+      const name = String(fd.get('name') || '').trim();
+      if (!name) return;
+      const linkedRuleId = String(fd.get('linkedRuleId') || '');
+      const pastYears = Math.max(0, Math.round(Number(fd.get('pastYears')) || 0));
+      const pastRemMonths = Math.max(0, Math.min(11, Math.round(Number(fd.get('pastRemMonths')) || 0)));
+      const pastMonthsOffset = pastYears * 12 + pastRemMonths;
+      const pastPrincipalOffset = Math.max(0, Math.round(Number(fd.get('pastPrincipalOffset')) || 0));
+
+      const curList = Investments.normalizeInvestmentAccounts(state.store);
+      let nextList;
+      if (id) {
+        nextList = curList.map(function (a) {
+          if (a.id !== id) return a;
+          return Object.assign({}, a, {
+            name: name,
+            group: group,
+            mode: mode,
+            linkedRuleId: linkedRuleId,
+            pastMonthsOffset: pastMonthsOffset,
+            pastPrincipalOffset: pastPrincipalOffset,
+            icon: group === 'ideco' ? '🛡️' : (mode === 'lump' ? '💎' : '📈')
+          });
+        });
+      } else {
+        const newAcc = Investments.normalizeInvestmentAccount({
+          id: 'inv-' + group + '-' + Date.now(),
+          name: name,
+          group: group,
+          mode: mode,
+          linkedRuleId: linkedRuleId,
+          pastMonthsOffset: pastMonthsOffset,
+          pastPrincipalOffset: pastPrincipalOffset
+        }, curList.length);
+        nextList = curList.concat([newAcc]);
+      }
+      state.modal = null;
+      commitStore(Object.assign({}, state.store, { investmentAccounts: nextList }), '「' + name + '」を保存しました');
+    }
+
+    else if (formId === 'kf-modal-tx-form') {
+      const fd = new FormData(form);
+      const id = String(fd.get('id') || '');
+      const oldTx = (state.store.transactions || []).find(function (t) { return t.id === id; });
+      if (!oldTx) return;
+      const newTx = Object.assign({}, oldTx, {
+        date: String(fd.get('date') || oldTx.date),
+        amount: Math.max(0, Math.round(Number(fd.get('amount')) || 0)),
+        description: String(fd.get('description') || '').trim(),
+        category: fd.get('category') ? String(fd.get('category')) : oldTx.category,
+        fromAccountId: fd.get('fromAccountId') ? String(fd.get('fromAccountId')) : oldTx.fromAccountId
+      });
+      let accs = StoreAPI.applyTransactionToAccounts(state.store.accounts, oldTx, -1);
+      accs = StoreAPI.applyTransactionToAccounts(accs, newTx, 1);
+      const txs = state.store.transactions.map(function (t) { return t.id === id ? newTx : t; });
+      const res = CardBilling.processCardWithdrawals(Object.assign({}, state.store, { accounts: accs, transactions: txs }), CardBilling.todayYMD());
+      state.modal = null;
+      commitStore(res.store, '明細を更新しました');
+    }
+
+    else if (formId === 'kf-modal-fixed-form') {
+      const fd = new FormData(form);
+      const id = String(fd.get('id') || '');
+      const ruleObj = {
+        id: id || 'rec-' + Date.now(),
+        name: String(fd.get('name') || '').trim(),
+        amount: Math.max(0, Math.round(Number(fd.get('amount')) || 0)),
+        dayOfMonth: Math.min(28, Math.max(1, Number(fd.get('dayOfMonth')) || 1)),
+        category: String(fd.get('category') || 'その他'),
+        subCategory: '',
+        minorCategory: '',
+        fromAccountId: String(fd.get('fromAccountId') || getDefaultBankId()),
+        toReserveAccountId: String(fd.get('toReserveAccountId') || '') || undefined,
+        lastExecutedMonth: '',
+        isActive: fd.get('isActive') === 'on'
+      };
+      const existing = (state.store.recurringRules || []).find(function (r) { return r.id === id; });
+      if (existing) ruleObj.lastExecutedMonth = existing.lastExecutedMonth || '';
+      const nextRules = existing
+        ? state.store.recurringRules.map(function (r) { return r.id === id ? ruleObj : r; })
+        : (state.store.recurringRules || []).concat([ruleObj]);
+      state.modal = { type: 'fixed-list' };
+      commitStore(Object.assign({}, state.store, { recurringRules: nextRules }), '固定費を保存しました');
+    }
+
+    else if (formId === 'kf-modal-budget-form') {
+      const fd = new FormData(form);
+      const b = Math.max(0, Math.round(Number(fd.get('monthlyBudget')) || 0));
+      commitSettings(Object.assign({}, state.settings, { monthlyBudget: b }), '変動費予算を更新しました');
+    }
+
+    else if (formId === 'kf-modal-cat-form') {
+      const fd = new FormData(form);
+      const name = String(fd.get('name') || '').trim();
+      const icon = String(fd.get('icon') || '🏷️').trim() || '🏷️';
+      if (!name) return;
+      const nextCats = (state.store.categoryGroups || []).concat([
+        { id: 'cat-' + Date.now(), name: name, type: 'expense', color: '#64748B', icon: icon, subCategories: [] }
+      ]);
+      commitStore(Object.assign({}, state.store, { categoryGroups: nextCats }), 'カテゴリを追加しました');
+    }
+
+    else if (formId === 'kf-modal-ai-settings-form') {
+      const fd = new FormData(form);
+      const nextSettings = Object.assign({}, state.settings, {
+        geminiApiKey: String(fd.get('geminiApiKey') || '').trim(),
+        geminiModel: String(fd.get('geminiModel') || 'gemini-2.5-flash').trim() || 'gemini-2.5-flash'
+      });
+      state.modal = null;
+      commitSettings(nextSettings, 'AI設定を保存しました');
+    }
+
+    else if (formId === 'kf-modal-ai-parse-form') {
+      const fd = new FormData(form);
+      runAiTextInput(String(fd.get('prompt') || '').trim());
+    }
+  }
+
+  // ---------- Optional Gemini AI Text Input ----------
+
+  async function runAiTextInput(promptText) {
+    if (!promptText) return;
+    if (!state.settings.geminiApiKey) {
+      showToast('先に「メニュー → AI記帳設定」でAPIキーを設定してください');
+      return;
+    }
+    const btn = document.getElementById('kf-ai-submit-btn');
+    if (btn) { btn.disabled = true; btn.textContent = 'AI解析中...'; }
+
+    try {
+      const accList = (state.store.accounts || []).map(function (a) { return a.id + ':' + a.name + '(' + a.type + ')'; }).join(', ');
+      const catList = (state.store.categoryGroups || []).map(function (c) { return c.name; }).join(', ');
+      const sysPrompt =
+        '今日は ' + CardBilling.todayYMD() + ' です。次のメモから家計簿の取引JSONを配列で返してください。\n' +
+        '口座一覧: ' + accList + '\nカテゴリ一覧: ' + catList + '\n' +
+        '出力JSON形式: {"transactions":[{"type":"expense|income","date":"YYYY-MM-DD","amount":整数,"fromAccountId":"口座ID","toAccountId":"","category":"カテゴリ名","description":"内容"}]}\n' +
+        'メモ: ' + promptText;
+
+      const model = state.settings.geminiModel || 'gemini-2.5-flash';
+      const url = 'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent?key=' + encodeURIComponent(state.settings.geminiApiKey);
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: [{ text: sysPrompt }] }],
+          generationConfig: { temperature: 0.1, responseMimeType: 'application/json' }
+        })
+      });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const data = await res.json();
+      const text = data.candidates[0].content.parts.map(function (p) { return p.text || ''; }).join('');
+      const parsed = JSON.parse(text.replace(/^```json\s*/i, '').replace(/```\s*$/i, '').trim());
+      const items = Array.isArray(parsed.transactions) ? parsed.transactions : [];
+      if (items.length === 0) throw new Error('取引を抽出できませんでした');
+
+      let accs = state.store.accounts.slice();
+      const added = [];
+      items.forEach(function (it, idx) {
+        const amt = Math.round(Number(it.amount) || 0);
+        if (amt <= 0) return;
+        const tx = {
+          id: 'tx-ai-' + Date.now() + '-' + idx,
+          type: it.type === 'income' ? 'income' : 'expense',
+          date: it.date || CardBilling.todayYMD(),
+          amount: amt,
+          fromAccountId: it.type === 'income' ? undefined : (getAccountById(it.fromAccountId) ? it.fromAccountId : getDefaultFromAccountId()),
+          toAccountId: it.type === 'income' ? (getAccountById(it.toAccountId) ? it.toAccountId : getDefaultBankId()) : undefined,
+          category: it.category || '食費',
+          description: it.description || it.category || 'AI記帳',
+          source: 'ai',
+          createdAt: new Date().toISOString()
+        };
+        accs = StoreAPI.applyTransactionToAccounts(accs, tx, 1);
+        added.push(tx);
+      });
+
+      const nextStore = CardBilling.processCardWithdrawals(
+        Object.assign({}, state.store, { accounts: accs, transactions: added.concat(state.store.transactions) }),
+        CardBilling.todayYMD()
+      ).store;
+      state.modal = null;
+      state.activeTab = 'home';
+      commitStore(nextStore, '🤖 AIで ' + added.length + '件を記帳しました');
+    } catch (err) {
+      showToast('AI解析エラー: ' + err.message);
+      if (btn) { btn.disabled = false; btn.textContent = 'AIで解析して記帳'; }
+    }
+  }
+
+  // ---------- Export Helpers ----------
+
+  function downloadBlob(blob, filename) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+  }
+
+  function exportCSV() {
+    const rows = [['日付', '種別', 'カテゴリ', '内容', '金額', '出金元', '入金先']];
+    (state.store.transactions || []).forEach(function (t) {
+      const f = getAccountById(t.fromAccountId);
+      const to = getAccountById(t.toAccountId);
+      rows.push([
+        t.date || '',
+        t.type || '',
+        t.category || '',
+        (t.description || '').replace(/"/g, '""'),
+        String(t.amount || 0),
+        f ? f.name : '',
+        to ? to.name : ''
+      ]);
+    });
+    const csv = '\uFEFF' + rows.map(function (r) { return r.map(function (c) { return '"' + c + '"'; }).join(','); }).join('\r\n');
+    downloadBlob(new Blob([csv], { type: 'text/csv;charset=utf-8;' }), 'kakeiflow_' + CardBilling.todayYMD() + '.csv');
+    showToast('CSVをダウンロードしました');
+  }
+
+  function exportJSON() {
+    const json = JSON.stringify(state.store, null, 2);
+    downloadBlob(new Blob([json], { type: 'application/json' }), 'kakeiflow_backup_' + CardBilling.todayYMD() + '.json');
+    showToast('バックアップJSONを保存しました');
+  }
+
+  // ---------- Bootstrap ----------
+
+  function init() {
+    const res = StoreAPI.loadAndInitializeStore();
+    state.store = res.store;
+    state.settings = StoreAPI.loadSettings();
+    state.inputForm.fromAccountId = getDefaultFromAccountId();
+    state.inputForm.toAccountId = getDefaultBankId();
+
+    document.addEventListener('click', handleClick);
+    document.addEventListener('submit', handleSubmit);
+
+    // Listen for updates from receipt-gas-sync.js
+    window.addEventListener('kakeiflow:store-updated', function () {
+      const refreshed = StoreAPI.loadAndInitializeStore();
+      state.store = refreshed.store;
+      state.settings = StoreAPI.loadSettings();
+      render();
+      showToast('🧾 レシート明細を反映しました');
+    });
+
+    render();
+
+    // Inform user about automatic startup actions
+    const notices = [];
+    if (res.didInitialReset) {
+      notices.push('固定費以外の収支（' + res.removedNonFixedCount + '件）をリセットしました');
+    }
+    if (res.autoCardSettlements.length > 0) {
+      const totalAmt = res.autoCardSettlements.reduce(function (s, x) { return s + x.amount; }, 0);
+      notices.push('💳 カード確定分 ' + yen(totalAmt) + ' を自動引き落とししました');
+    }
+    if (notices.length > 0) {
+      showToast(notices.join(' / '), 5000);
+    }
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
+})();

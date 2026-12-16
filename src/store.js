@@ -1,0 +1,583 @@
+/* ==========================================================================
+ * KakeiFlow Store, Persistence & Migration Engine
+ * - Backward compatible with kakeiflow_store_data_permanent / v6
+ *   and kakeiflow_secure_settings_permanent / v6 (used by receipt-gas-sync.js)
+ * - Default & one-time migration resets non-fixed transactions (income &
+ *   variable expenses) while keeping all fixed cost rules & fixed entries.
+ * - Auto-executes monthly fixed costs & automatic credit card withdrawals.
+ * ========================================================================== */
+
+(function (root, factory) {
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = factory(
+      require('./cardBilling.js'),
+      require('./investments.js')
+    );
+  } else {
+    root.KFStore = factory(root.KFCardBilling, root.KFInvestments);
+  }
+})(typeof globalThis !== 'undefined' ? globalThis : window, function (CardBilling, Investments) {
+  'use strict';
+
+  const STORE_KEY_PRIMARY = 'kakeiflow_store_data_permanent';
+  const STORE_KEY_LEGACY = 'kakeiflow_store_data_v6';
+  const STORE_SEARCH_KEYS = [
+    'kakeiflow_store_data_permanent',
+    'kakeiflow_store_data_v6',
+    'kakeiflow_store_data_v5',
+    'kakeiflow_store_data_v4',
+    'kakeiflow_store_data_v3',
+    'kakeiflow_store_data_v2',
+    'kakeiflow_store_data_v1',
+    'kakeiflow_store_data'
+  ];
+
+  const SETTINGS_KEY_PRIMARY = 'kakeiflow_secure_settings_permanent';
+  const SETTINGS_KEY_LEGACY = 'kakeiflow_secure_settings_v6';
+  const SETTINGS_SEARCH_KEYS = [
+    'kakeiflow_secure_settings_permanent',
+    'kakeiflow_secure_settings_v6',
+    'kakeiflow_secure_settings_v5',
+    'kakeiflow_secure_settings_v4',
+    'kakeiflow_secure_settings'
+  ];
+
+  const DEFAULT_CATEGORIES = [
+    {
+      id: 'cat-food', name: '食費', type: 'expense', color: '#FF7717', icon: '🍽️',
+      subCategories: [
+        { id: 'sub-food-grocery', name: 'スーパー・食料品', minorTags: ['ハローズ', 'トライアル', '食材', '飲料・お酒'] },
+        { id: 'sub-food-nightshift', name: '夜勤おやつ・軽食', minorTags: ['おかし・チョコ', 'カップ麺・パン', 'コーヒー・飲料', 'スイーツ'] },
+        { id: 'sub-food-eatingout', name: '外食・ランチ', minorTags: ['ランチ', '夕食', 'テイクアウト'] },
+        { id: 'sub-food-cafe', name: 'コンビニ・カフェ', minorTags: ['コンビニ', 'カフェ', '自販機'] }
+      ]
+    },
+    {
+      id: 'cat-daily', name: '日用品・家族', type: 'expense', color: '#74BF93', icon: '🧴',
+      subCategories: [
+        { id: 'sub-daily-consumables', name: 'ドラッグストア・日用品', minorTags: ['消耗品', '洗剤・紙類', 'ネット通販'] },
+        { id: 'sub-daily-wife', name: '妻へ', minorTags: ['毎月固定'] }
+      ]
+    },
+    {
+      id: 'cat-car', name: '自動車', type: 'expense', color: '#4B5563', icon: '🚗',
+      subCategories: [
+        { id: 'sub-car-gas', name: 'ガソリン・駐車場', minorTags: ['ガソリン', '駐車場・ETC'] },
+        { id: 'sub-car-shaken', name: '車検・整備', minorTags: ['車検積立', 'メンテナンス'] },
+        { id: 'sub-car-lease', name: 'リース', minorTags: ['カーリース'] }
+      ]
+    },
+    {
+      id: 'cat-utility', name: '水道・光熱費', type: 'expense', color: '#2998D5', icon: '🚰',
+      subCategories: [
+        { id: 'sub-util-actual', name: '電気・ガス・水道', minorTags: ['電気代', 'ガス代', '水道代'] },
+        { id: 'sub-util-save', name: '光熱費積立', minorTags: ['毎月積立'] }
+      ]
+    },
+    {
+      id: 'cat-medical', name: '医療・保険', type: 'expense', color: '#E85C90', icon: '🩺',
+      subCategories: [
+        { id: 'sub-med-hosp', name: '病院・薬', minorTags: ['診察代', '薬代'] },
+        { id: 'sub-med-save', name: '積立', minorTags: ['医療・保険積立'] }
+      ]
+    },
+    {
+      id: 'cat-work-study', name: '教養・仕事投資', type: 'expense', color: '#6F7CC4', icon: '📘',
+      subCategories: [
+        { id: 'sub-work-invest', name: '仕事への投資', minorTags: ['ツール・サブスク', '書籍'] },
+        { id: 'sub-work-study', name: '自己投資・資格', minorTags: ['参考書', '講座'] }
+      ]
+    },
+    {
+      id: 'cat-housing', name: '住宅', type: 'expense', color: '#2E9E6B', icon: '🏠',
+      subCategories: [
+        { id: 'sub-house-loan', name: 'ローン返済', minorTags: ['住宅ローン'] },
+        { id: 'sub-house-mgmt', name: '管理費・積立金', minorTags: ['管理費・修繕積立金'] },
+        { id: 'sub-house-tax', name: '固定資産税積立', minorTags: ['固定資産税'] },
+        { id: 'sub-house-ins', name: '地震・火災保険', minorTags: ['火災・地震保険'] }
+      ]
+    },
+    {
+      id: 'cat-saving-other', name: '貯金・その他積立', type: 'expense', color: '#64748B', icon: '🐖',
+      subCategories: [
+        { id: 'sub-sav-couple', name: '夫婦貯金', minorTags: ['共通貯金'] },
+        { id: 'sub-sav-general', name: '積立', minorTags: ['予備積立'] },
+        { id: 'sub-sav-unknown', name: '残高調整', minorTags: ['差額調整'] }
+      ]
+    },
+    {
+      id: 'cat-invest', name: '資産形成・投資', type: 'expense', color: '#4F46E5', icon: '📈',
+      subCategories: [
+        { id: 'sub-inv-nisa', name: 'NISA', minorTags: ['NISA積立'] },
+        { id: 'sub-inv-ideco', name: 'iDeCo', minorTags: ['iDeCo掛金'] }
+      ]
+    },
+    {
+      id: 'cat-income', name: '収入', type: 'income', color: '#059669', icon: '💴',
+      subCategories: [
+        { id: 'sub-inc-salary', name: '給与', minorTags: ['月給', '夜勤手当', '賞与'] },
+        { id: 'sub-inc-other', name: '臨時収入・ポイント', minorTags: ['キャッシュバック', '残高調整'] }
+      ]
+    }
+  ];
+
+  const PRESET_BANKS = [
+    { id: 'acc-bank-minato', name: 'みなと銀行', type: 'bank', icon: '🏦', balance: 0, color: '#059669' },
+    { id: 'acc-bank-ja', name: 'JAバンク', type: 'bank', icon: '🏦', balance: 0, color: '#16A34A' },
+    { id: 'acc-bank-smbc', name: '三井住友銀行', type: 'bank', icon: '🏦', balance: 0, color: '#047857' }
+  ];
+
+  function createDefaultAccounts() {
+    return [
+      Object.assign({}, PRESET_BANKS[0]),
+      Object.assign({}, PRESET_BANKS[1]),
+      Object.assign({}, PRESET_BANKS[2]),
+      { id: 'acc-card-main', name: 'クレジットカード', type: 'credit_card', icon: '💳', balance: 0, linkedBankAccountId: 'acc-bank-minato', closingDay: 31, paymentDay: 27, paymentMonthOffset: 1, settledCycles: [], color: '#F59E0B' },
+      { id: 'acc-cash-wallet', name: '現金', type: 'cash', icon: '👛', balance: 0, color: '#2563EB' },
+      { id: 'acc-emoney-paypay', name: 'PayPay', type: 'emoney', icon: '📱', balance: 0, color: '#EF4444' },
+      { id: 'acc-emoney-halows', name: 'ハローズカード', type: 'emoney', icon: '🛒', balance: 0, color: '#16A34A' },
+      { id: 'acc-emoney-trial', name: 'トライアルカード', type: 'emoney', icon: '🛒', balance: 0, color: '#0284C7' },
+      { id: 'acc-res-nisa', name: 'NISA', type: 'reserve', icon: '📈', balance: 10000, defaultCategory: '資産形成・投資', defaultSubCategory: 'NISA', color: '#4F46E5' },
+      { id: 'acc-res-ideco', name: 'iDeCo', type: 'reserve', icon: '🛡️', balance: 5000, defaultCategory: '資産形成・投資', defaultSubCategory: 'iDeCo', color: '#059669' },
+      { id: 'acc-res-utility', name: '光熱費積立', type: 'reserve', icon: '🚰', balance: 20000, defaultCategory: '水道・光熱費', defaultSubCategory: '電気・ガス・水道', color: '#2998D5' },
+      { id: 'acc-res-medical', name: '医療・保険積立', type: 'reserve', icon: '🩺', balance: 9000, defaultCategory: '医療・保険', defaultSubCategory: '病院・薬', color: '#E85C90' },
+      { id: 'acc-res-shaken', name: '車検積立', type: 'reserve', icon: '🚗', balance: 5000, defaultCategory: '自動車', defaultSubCategory: '車検・整備', color: '#4B5563' },
+      { id: 'acc-res-tax', name: '固定資産税積立', type: 'reserve', icon: '🏠', balance: 7500, defaultCategory: '住宅', defaultSubCategory: '固定資産税積立', color: '#2E9E6B' },
+      { id: 'acc-res-fire-ins', name: '地震・火災保険', type: 'reserve', icon: '🏠', balance: 3000, defaultCategory: '住宅', defaultSubCategory: '地震・火災保険', color: '#2E9E6B' },
+      { id: 'acc-res-couple', name: '夫婦貯金', type: 'reserve', icon: '💑', balance: 35000, defaultCategory: '貯金・その他積立', defaultSubCategory: '夫婦貯金', color: '#64748B' },
+      { id: 'acc-res-other', name: '予備積立', type: 'reserve', icon: '🐖', balance: 5000, defaultCategory: '貯金・その他積立', defaultSubCategory: '積立', color: '#94A3B8' }
+    ];
+  }
+
+  function createDefaultRecurringRules(monthStr) {
+    const m = monthStr || CardBilling.todayYMD().slice(0, 7);
+    return [
+      { id: 'rec-1-ideco', name: 'iDeCo', amount: 5000, dayOfMonth: 1, fromAccountId: 'acc-bank-minato', toReserveAccountId: 'acc-res-ideco', category: '資産形成・投資', subCategory: 'iDeCo', minorCategory: '', lastExecutedMonth: m, isActive: true },
+      { id: 'rec-2-utility', name: '光熱費積立', amount: 20000, dayOfMonth: 1, fromAccountId: 'acc-bank-minato', toReserveAccountId: 'acc-res-utility', category: '水道・光熱費', subCategory: '光熱費積立', minorCategory: '', lastExecutedMonth: m, isActive: true },
+      { id: 'rec-3-mgmt', name: '管理費・積立金', amount: 23150, dayOfMonth: 1, fromAccountId: 'acc-bank-minato', category: '住宅', subCategory: '管理費・積立金', minorCategory: '', lastExecutedMonth: m, isActive: true },
+      { id: 'rec-4-loan', name: 'ローン返済', amount: 38864, dayOfMonth: 1, fromAccountId: 'acc-bank-minato', category: '住宅', subCategory: 'ローン返済', minorCategory: '', lastExecutedMonth: m, isActive: true },
+      { id: 'rec-5-wife', name: '妻へ', amount: 5000, dayOfMonth: 1, fromAccountId: 'acc-bank-minato', category: '日用品・家族', subCategory: '妻へ', minorCategory: '', lastExecutedMonth: m, isActive: true },
+      { id: 'rec-6-work', name: '仕事への投資', amount: 980, dayOfMonth: 1, fromAccountId: 'acc-bank-minato', category: '教養・仕事投資', subCategory: '仕事への投資', minorCategory: '', lastExecutedMonth: m, isActive: true },
+      { id: 'rec-7-med-save', name: '医療・保険積立', amount: 9000, dayOfMonth: 1, fromAccountId: 'acc-bank-minato', toReserveAccountId: 'acc-res-medical', category: '医療・保険', subCategory: '積立', minorCategory: '医療・保険積立', lastExecutedMonth: m, isActive: true },
+      { id: 'rec-8-nisa', name: 'NISA', amount: 10000, dayOfMonth: 1, fromAccountId: 'acc-bank-minato', toReserveAccountId: 'acc-res-nisa', category: '資産形成・投資', subCategory: 'NISA', minorCategory: '', lastExecutedMonth: m, isActive: true },
+      { id: 'rec-9-shaken', name: '車検・整備', amount: 5000, dayOfMonth: 1, fromAccountId: 'acc-bank-minato', toReserveAccountId: 'acc-res-shaken', category: '自動車', subCategory: '車検・整備', minorCategory: '車検積立', lastExecutedMonth: m, isActive: true },
+      { id: 'rec-10-couple', name: '夫婦貯金', amount: 35000, dayOfMonth: 1, fromAccountId: 'acc-bank-minato', toReserveAccountId: 'acc-res-couple', category: '貯金・その他積立', subCategory: '夫婦貯金', minorCategory: '', lastExecutedMonth: m, isActive: true },
+      { id: 'rec-11-fire-ins', name: '地震・火災保険', amount: 3000, dayOfMonth: 1, fromAccountId: 'acc-bank-minato', toReserveAccountId: 'acc-res-fire-ins', category: '住宅', subCategory: '地震・火災保険', minorCategory: '', lastExecutedMonth: m, isActive: true },
+      { id: 'rec-12-lease', name: 'リース', amount: 17820, dayOfMonth: 1, fromAccountId: 'acc-bank-minato', category: '自動車', subCategory: 'リース', minorCategory: '', lastExecutedMonth: m, isActive: true },
+      { id: 'rec-13-prop-tax', name: '固定資産税積立', amount: 7500, dayOfMonth: 1, fromAccountId: 'acc-bank-minato', toReserveAccountId: 'acc-res-tax', category: '住宅', subCategory: '固定資産税積立', minorCategory: '', lastExecutedMonth: m, isActive: true },
+      { id: 'rec-14-other-save', name: '予備積立', amount: 5000, dayOfMonth: 1, fromAccountId: 'acc-bank-minato', toReserveAccountId: 'acc-res-other', category: '貯金・その他積立', subCategory: '積立', minorCategory: '予備積立', lastExecutedMonth: m, isActive: true }
+    ];
+  }
+
+  /**
+   * Default initial transactions: ONLY the 14 fixed recurring costs (no salary / no variable).
+   */
+  function createDefaultFixedTransactions(rules, monthStr) {
+    const m = monthStr || CardBilling.todayYMD().slice(0, 7);
+    const date = m + '-01';
+    return (rules || []).filter(function (r) { return r.isActive; }).map(function (r, idx) {
+      return {
+        id: 'tx-fixed-' + m + '-' + r.id,
+        type: 'expense',
+        date: date,
+        amount: r.amount,
+        fromAccountId: r.fromAccountId,
+        toAccountId: r.toReserveAccountId || undefined,
+        category: r.category,
+        subCategory: r.subCategory || '',
+        minorCategory: r.minorCategory || '',
+        description: r.name,
+        recurringRuleId: r.id,
+        source: 'recurring',
+        createdAt: new Date(Date.now() - idx * 1000).toISOString()
+      };
+    });
+  }
+
+  function createDefaultStore(now) {
+    const today = CardBilling.todayYMD(now);
+    const curMonth = today.slice(0, 7);
+    const rules = createDefaultRecurringRules(curMonth);
+    return {
+      accounts: createDefaultAccounts(),
+      transactions: createDefaultFixedTransactions(rules, curMonth),
+      recurringRules: rules,
+      categoryGroups: JSON.parse(JSON.stringify(DEFAULT_CATEGORIES)),
+      sinkingFunds: [],
+      cardSettlements: [],
+      investmentAccounts: Investments.defaultInvestmentAccounts(),
+      investmentSnapshots: [],
+      migrations: {
+        nonFixedResetV2: new Date().toISOString(),
+        presetBanksV3: new Date().toISOString()
+      }
+    };
+  }
+
+  function ensurePresetBanks(store) {
+    let accounts = (store.accounts || []).slice();
+    let recurringRules = (store.recurringRules || []).slice();
+    let transactions = (store.transactions || []).slice();
+
+    // If an untouched placeholder acc-bank-main (balance 0) exists, replace it cleanly with みなと銀行
+    const placeholderIdx = accounts.findIndex(function (a) {
+      return (
+        a.id === 'acc-bank-main' &&
+        (a.name === 'メイン銀行' || a.name === '銀行口座') &&
+        (Number(a.balance) || 0) === 0
+      );
+    });
+    if (placeholderIdx >= 0 && !accounts.some(function (a) { return a.id === 'acc-bank-minato' || a.name === 'みなと銀行'; })) {
+      accounts[placeholderIdx] = Object.assign({}, PRESET_BANKS[0]);
+      accounts = accounts.map(function (a) {
+        return a.linkedBankAccountId === 'acc-bank-main'
+          ? Object.assign({}, a, { linkedBankAccountId: 'acc-bank-minato' })
+          : a;
+      });
+      recurringRules = recurringRules.map(function (r) {
+        return r.fromAccountId === 'acc-bank-main'
+          ? Object.assign({}, r, { fromAccountId: 'acc-bank-minato' })
+          : r;
+      });
+      transactions = transactions.map(function (t) {
+        if (t.fromAccountId === 'acc-bank-main') t = Object.assign({}, t, { fromAccountId: 'acc-bank-minato' });
+        if (t.toAccountId === 'acc-bank-main') t = Object.assign({}, t, { toAccountId: 'acc-bank-minato' });
+        return t;
+      });
+    }
+
+    // Add any missing preset banks (みなと銀行, JAバンク, 三井住友銀行) near the top
+    const toInsert = [];
+    PRESET_BANKS.forEach(function (preset) {
+      const exists = accounts.some(function (a) {
+        return a.type === 'bank' && (a.id === preset.id || a.name === preset.name);
+      });
+      if (!exists) toInsert.push(Object.assign({}, preset));
+    });
+    if (toInsert.length > 0) {
+      const firstNonBankIdx = accounts.findIndex(function (a) { return a.type !== 'bank'; });
+      if (firstNonBankIdx === -1) {
+        accounts = accounts.concat(toInsert);
+      } else {
+        accounts = accounts.slice(0, firstNonBankIdx).concat(toInsert, accounts.slice(firstNonBankIdx));
+      }
+    }
+
+    return Object.assign({}, store, {
+      accounts: accounts,
+      recurringRules: recurringRules,
+      transactions: transactions,
+      migrations: Object.assign({}, store.migrations || {}, {
+        presetBanksV3: new Date().toISOString()
+      })
+    });
+  }
+
+  function isFixedTransaction(tx) {
+    if (!tx) return false;
+    return tx.source === 'recurring' || Boolean(tx.recurringRuleId);
+  }
+
+  /**
+   * Reset all non-fixed transactions (removes all incomes and variable expenses,
+   * preserving fixed cost rules and fixed recurring transactions).
+   */
+  function resetNonFixedTransactions(store, asOfDateStr) {
+    const keptTxs = (store.transactions || []).filter(isFixedTransaction);
+    const removedCount = (store.transactions || []).length - keptTxs.length;
+
+    // Recompute credit card balances based only on kept unsettled expenses
+    const accounts = (store.accounts || []).map(function (acc) {
+      if (acc.type === 'credit_card') {
+        const s = CardBilling.getCardSummary(acc, keptTxs, asOfDateStr);
+        return Object.assign({}, acc, { balance: s.totalUnsettled });
+      }
+      return Object.assign({}, acc);
+    });
+
+    return {
+      store: Object.assign({}, store, {
+        accounts: accounts,
+        transactions: keptTxs,
+        migrations: Object.assign({}, store.migrations || {}, {
+          nonFixedResetV2: new Date().toISOString()
+        })
+      }),
+      removedCount: removedCount
+    };
+  }
+
+  /**
+   * Apply a transaction delta (+1 for add, -1 for remove) to accounts array.
+   */
+  function applyTransactionToAccounts(accounts, tx, dir) {
+    const d = (Number(tx.amount) || 0) * (dir == null ? 1 : dir);
+    return (accounts || []).map(function (acc) {
+      let bal = Number(acc.balance) || 0;
+      if (tx.fromAccountId && acc.id === tx.fromAccountId) {
+        if (acc.type === 'credit_card') {
+          if (tx.type === 'expense' || tx.type === 'transfer') bal += d;
+        } else {
+          if (tx.type === 'expense' || tx.type === 'transfer') bal -= d;
+        }
+      }
+      if (tx.toAccountId && acc.id === tx.toAccountId) {
+        if (acc.type === 'credit_card') {
+          if (tx.type === 'transfer') bal = Math.max(0, bal - d);
+        } else {
+          if (tx.type === 'transfer' || tx.type === 'income' || (tx.type === 'expense' && acc.type === 'reserve')) {
+            bal += d;
+          }
+        }
+      }
+      return Object.assign({}, acc, { balance: bal });
+    });
+  }
+
+  /**
+   * Auto-register active monthly recurring fixed costs for current month if not yet run.
+   */
+  function runMonthlyRecurringRules(store, asOfDateStr) {
+    const today = asOfDateStr || CardBilling.todayYMD();
+    const curMonth = today.slice(0, 7);
+    const todayDay = Number(today.slice(8, 10)) || 1;
+
+    let accounts = (store.accounts || []).slice();
+    let transactions = (store.transactions || []).slice();
+    let executedCount = 0;
+
+    const nextRules = (store.recurringRules || []).map(function (rule) {
+      if (!rule || !rule.isActive) return rule;
+      if (rule.lastExecutedMonth === curMonth) return rule;
+      const runDay = Math.min(28, Math.max(1, Number(rule.dayOfMonth) || 1));
+      if (todayDay < runDay) return rule;
+
+      // Check if already created this month for safety
+      const exists = transactions.some(function (t) {
+        return t.recurringRuleId === rule.id && String(t.date || '').startsWith(curMonth);
+      });
+      if (exists) {
+        return Object.assign({}, rule, { lastExecutedMonth: curMonth });
+      }
+
+      const tx = {
+        id: 'tx-fixed-' + curMonth + '-' + rule.id + '-' + Date.now(),
+        type: 'expense',
+        date: curMonth + '-' + String(runDay).padStart(2, '0'),
+        amount: Number(rule.amount) || 0,
+        fromAccountId: rule.fromAccountId,
+        toAccountId: rule.toReserveAccountId || undefined,
+        category: rule.category || 'その他',
+        subCategory: rule.subCategory || '',
+        minorCategory: rule.minorCategory || '',
+        description: rule.name,
+        recurringRuleId: rule.id,
+        source: 'recurring',
+        createdAt: new Date().toISOString()
+      };
+      accounts = applyTransactionToAccounts(accounts, tx, 1);
+      transactions.unshift(tx);
+      executedCount++;
+      return Object.assign({}, rule, { lastExecutedMonth: curMonth });
+    });
+
+    return {
+      store: Object.assign({}, store, {
+        accounts: accounts,
+        transactions: transactions,
+        recurringRules: nextRules
+      }),
+      executedCount: executedCount
+    };
+  }
+
+  function normalizeAccount(acc) {
+    const base = Object.assign(
+      {
+        id: 'acc-' + Date.now(),
+        name: '口座',
+        type: 'bank',
+        icon: '🏦',
+        balance: 0,
+        color: '#059669'
+      },
+      acc || {}
+    );
+    base.balance = Number(base.balance) || 0;
+    if (base.type === 'credit_card') {
+      base.closingDay = Number(base.closingDay) || 31;
+      base.paymentDay = Number(base.paymentDay) || 27;
+      base.paymentMonthOffset =
+        typeof base.paymentMonthOffset === 'number' && !isNaN(base.paymentMonthOffset)
+          ? base.paymentMonthOffset
+          : 1;
+      base.settledCycles = Array.isArray(base.settledCycles) ? base.settledCycles : [];
+    }
+    return base;
+  }
+
+  /**
+   * Load store from storage (or defaults), run one-time non-fixed reset migration,
+   * run monthly recurring rules, and auto-process due credit card withdrawals.
+   */
+  function loadAndInitializeStore(storage, now) {
+    const st = storage || (typeof localStorage !== 'undefined' ? localStorage : null);
+    const today = CardBilling.todayYMD(now);
+    let rawStore = null;
+
+    if (st) {
+      for (let i = 0; i < STORE_SEARCH_KEYS.length; i++) {
+        const val = st.getItem(STORE_SEARCH_KEYS[i]);
+        if (val) {
+          try {
+            const parsed = JSON.parse(val);
+            if (parsed && (Array.isArray(parsed.accounts) || Array.isArray(parsed.transactions))) {
+              rawStore = parsed;
+              break;
+            }
+          } catch (e) {}
+        }
+      }
+    }
+
+    let store;
+    let didInitialReset = false;
+    let removedNonFixedCount = 0;
+
+    if (!rawStore) {
+      store = createDefaultStore(now);
+    } else {
+      const def = createDefaultStore(now);
+      const accounts =
+        Array.isArray(rawStore.accounts) && rawStore.accounts.length > 0
+          ? rawStore.accounts.map(normalizeAccount)
+          : def.accounts;
+
+      store = {
+        accounts: accounts,
+        transactions: Array.isArray(rawStore.transactions) ? rawStore.transactions : [],
+        recurringRules:
+          Array.isArray(rawStore.recurringRules) && rawStore.recurringRules.length > 0
+            ? rawStore.recurringRules
+            : def.recurringRules,
+        categoryGroups:
+          Array.isArray(rawStore.categoryGroups) && rawStore.categoryGroups.length > 0
+            ? rawStore.categoryGroups
+            : def.categoryGroups,
+        sinkingFunds: Array.isArray(rawStore.sinkingFunds) ? rawStore.sinkingFunds : [],
+        cardSettlements: Array.isArray(rawStore.cardSettlements) ? rawStore.cardSettlements : [],
+        investmentAccounts: Investments.normalizeInvestmentAccounts(rawStore),
+        investmentSnapshots: Array.isArray(rawStore.investmentSnapshots) ? rawStore.investmentSnapshots : [],
+        migrations: Object.assign({}, rawStore.migrations || {})
+      };
+
+      // One-time migration: Reset all non-fixed transactions (keep fixed costs!)
+      if (!store.migrations.nonFixedResetV2) {
+        const res = resetNonFixedTransactions(store, today);
+        store = res.store;
+        removedNonFixedCount = res.removedCount;
+        didInitialReset = removedNonFixedCount > 0;
+      }
+
+      // One-time migration: Ensure preset banks (みなと銀行, JAバンク, 三井住友銀行) exist
+      if (!store.migrations.presetBanksV3) {
+        store = ensurePresetBanks(store);
+      }
+    }
+
+    // Ensure monthly fixed costs are registered
+    const recRes = runMonthlyRecurringRules(store, today);
+    store = recRes.store;
+
+    // Auto-process any due credit card withdrawals on app open
+    const cardRes = CardBilling.processCardWithdrawals(store, today);
+    store = cardRes.store;
+
+    saveStore(store, st);
+
+    return {
+      store: store,
+      didInitialReset: didInitialReset,
+      removedNonFixedCount: removedNonFixedCount,
+      autoExecutedFixedCount: recRes.executedCount,
+      autoCardSettlements: cardRes.settlements
+    };
+  }
+
+  function saveStore(store, storage) {
+    const st = storage || (typeof localStorage !== 'undefined' ? localStorage : null);
+    if (!st) return false;
+    try {
+      const json = JSON.stringify(store);
+      st.setItem(STORE_KEY_PRIMARY, json);
+      st.setItem(STORE_KEY_LEGACY, json);
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function decodeSettings(raw) {
+    if (!raw) return null;
+    try {
+      return JSON.parse(decodeURIComponent(atob(raw)));
+    } catch (e) {
+      try {
+        return JSON.parse(raw);
+      } catch (e2) {
+        return null;
+      }
+    }
+  }
+
+  function loadSettings(storage) {
+    const st = storage || (typeof localStorage !== 'undefined' ? localStorage : null);
+    const def = {
+      geminiApiKey: '',
+      geminiModel: 'gemini-2.5-flash',
+      monthlyBudget: 100000,
+      monthlySavingsGoal: 50000,
+      gasWebhookUrl: '',
+      autoRegisterFixedOnFirst: true
+    };
+    if (!st) return def;
+    for (let i = 0; i < SETTINGS_SEARCH_KEYS.length; i++) {
+      const parsed = decodeSettings(st.getItem(SETTINGS_SEARCH_KEYS[i]));
+      if (parsed && typeof parsed === 'object') {
+        return Object.assign({}, def, parsed);
+      }
+    }
+    return def;
+  }
+
+  function saveSettings(settings, storage) {
+    const st = storage || (typeof localStorage !== 'undefined' ? localStorage : null);
+    if (!st) return false;
+    try {
+      const encoded = btoa(encodeURIComponent(JSON.stringify(settings)));
+      st.setItem(SETTINGS_KEY_PRIMARY, encoded);
+      st.setItem(SETTINGS_KEY_LEGACY, encoded);
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  return {
+    STORE_KEY_PRIMARY: STORE_KEY_PRIMARY,
+    STORE_KEY_LEGACY: STORE_KEY_LEGACY,
+    DEFAULT_CATEGORIES: DEFAULT_CATEGORIES,
+    createDefaultAccounts: createDefaultAccounts,
+    createDefaultRecurringRules: createDefaultRecurringRules,
+    createDefaultStore: createDefaultStore,
+    isFixedTransaction: isFixedTransaction,
+    resetNonFixedTransactions: resetNonFixedTransactions,
+    applyTransactionToAccounts: applyTransactionToAccounts,
+    runMonthlyRecurringRules: runMonthlyRecurringRules,
+    normalizeAccount: normalizeAccount,
+    loadAndInitializeStore: loadAndInitializeStore,
+    saveStore: saveStore,
+    loadSettings: loadSettings,
+    saveSettings: saveSettings
+  };
+});
