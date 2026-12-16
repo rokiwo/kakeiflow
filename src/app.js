@@ -1007,7 +1007,7 @@
         '</div>' +
         '<div class="kf-grid-2 kf-mt-12">' +
           '<button type="button" class="kf-btn kf-btn-indigo" data-action="open-friday-modal">📅 金曜の現在額を記録</button>' +
-          '<button type="button" class="kf-btn kf-btn-outline" data-action="open-inv-account-modal" data-group="nisa">＋ NISA口座を追加</button>' +
+          '<button type="button" class="kf-btn kf-btn-outline" data-action="open-inv-account-modal" data-group="nisa">＋ NISA・iDeCo追加</button>' +
         '</div>' +
         '<div class="kf-row-sub kf-mt-8" style="white-space:normal;line-height:1.45;">' +
           '💡 <strong>使い方</strong>：下の各口座をタップして「今の累計元本・年数」を最初だけ登録（以降は毎月の固定費引落日に自動加算）。毎週金曜日は上のボタンから<strong>NISA・iDeCoそれぞれの現在額（評価額）</strong>を入力するとチャートが育ちます。' +
@@ -1024,7 +1024,9 @@
           gainBadge(inv.nisaTotal.gain) +
         '</div>' +
         '<div class="kf-list">' +
-          inv.nisaItems.map(function (it) {
+          (inv.nisaItems.length === 0
+            ? '<div class="kf-empty"><button type="button" class="kf-btn kf-btn-soft kf-btn-sm" data-action="open-inv-account-modal" data-group="nisa">＋ NISA口座を追加</button></div>'
+            : inv.nisaItems.map(function (it) {
             const acc = it.account;
             const modeBadge = acc.mode === 'recurring'
               ? '<span class="kf-badge kf-badge-orange">定期・累計 ' + esc(it.durationLabel) + '</span>'
@@ -1048,35 +1050,43 @@
                 '</div>' +
               '</button>'
             );
-          }).join('') +
+          }).join('')) +
         '</div>' +
       '</section>' +
 
-      // 3. iDeCo Card (editable years/months & principal)
+      // 3. iDeCo Card (editable years/months & principal, always re-addable)
       '<section class="kf-card">' +
         '<div class="kf-sec-head">' +
           '<div class="kf-sec-title">🛡️ iDeCo（<span class="num">' + yen(inv.idecoTotal.value) + '</span>）</div>' +
-          gainBadge(inv.idecoTotal.gain) +
+          '<div class="kf-flex-gap">' +
+            (inv.idecoItems.length > 0 ? gainBadge(inv.idecoTotal.gain) : '') +
+            '<button type="button" class="kf-btn kf-btn-soft kf-btn-sm" data-action="open-inv-account-modal" data-group="ideco">＋ 追加</button>' +
+          '</div>' +
         '</div>' +
         '<div class="kf-list">' +
-          inv.idecoItems.map(function (it) {
-            const acc = it.account;
-            return (
-              '<button type="button" class="kf-row" data-action="open-inv-account-modal" data-invid="' + esc(acc.id) + '">' +
-                '<div class="kf-row-left">' +
-                  '<div class="kf-icon-box">🛡️</div>' +
-                  '<div style="min-width:0;">' +
-                    '<div class="kf-row-title">' + esc(acc.name) + ' <span class="kf-badge kf-badge-emerald">累計 ' + esc(it.durationLabel) + '</span></div>' +
-                    '<div class="kf-row-sub num">元本 ' + yen(it.principal) + (it.rule ? ' / 固定費連動 月' + yen(it.monthlyAmount) : '') + '（タップで累計年数・元本を編集）</div>' +
-                  '</div>' +
-                '</div>' +
-                '<div class="kf-row-right">' +
-                  '<div class="kf-row-amount num">' + yen(it.value) + '</div>' +
-                  '<div class="kf-row-sub num ' + (it.gain.diff >= 0 ? 'text-emerald' : 'text-rose') + '">' + signedYen(it.gain.diff) + '</div>' +
-                '</div>' +
-              '</button>'
-            );
-          }).join('') +
+          (inv.idecoItems.length === 0
+            ? '<div class="kf-empty">' +
+                '<div style="margin-bottom:8px;">iDeCo口座がありません</div>' +
+                '<button type="button" class="kf-btn kf-btn-emerald kf-btn-sm" data-action="open-inv-account-modal" data-group="ideco">＋ iDeCo口座を追加する</button>' +
+              '</div>'
+            : inv.idecoItems.map(function (it) {
+                const acc = it.account;
+                return (
+                  '<button type="button" class="kf-row" data-action="open-inv-account-modal" data-invid="' + esc(acc.id) + '">' +
+                    '<div class="kf-row-left">' +
+                      '<div class="kf-icon-box">🛡️</div>' +
+                      '<div style="min-width:0;">' +
+                        '<div class="kf-row-title">' + esc(acc.name) + ' <span class="kf-badge kf-badge-emerald">累計 ' + esc(it.durationLabel) + '</span></div>' +
+                        '<div class="kf-row-sub num">元本 ' + yen(it.principal) + (it.rule ? ' / 固定費連動 月' + yen(it.monthlyAmount) : '') + '（タップで累計年数・元本を編集）</div>' +
+                      '</div>' +
+                    '</div>' +
+                    '<div class="kf-row-right">' +
+                      '<div class="kf-row-amount num">' + yen(it.value) + '</div>' +
+                      '<div class="kf-row-sub num ' + (it.gain.diff >= 0 ? 'text-emerald' : 'text-rose') + '">' + signedYen(it.gain.diff) + '</div>' +
+                    '</div>' +
+                  '</button>'
+                );
+              }).join('')) +
         '</div>' +
       '</section>' +
 
@@ -1465,7 +1475,12 @@
       const curRemMonths = currentTotalMonths % 12;
       const currentTotalPrincipal = existingItem ? existingItem.principal : 0;
 
-      title = acc ? (acc.name + ' の設定') : '＋ NISA・投資口座を追加';
+      const defaultNewName = acc ? acc.name : (group === 'ideco' ? 'iDeCo' : '');
+      const defaultLinkedRuleId = acc
+        ? acc.linkedRuleId
+        : (group === 'ideco' && rules.some(function (r) { return r.id === 'rec-1-ideco'; }) ? 'rec-1-ideco' : '');
+
+      title = acc ? (acc.name + ' の設定') : (group === 'ideco' ? '＋ iDeCo口座を追加' : '＋ NISA・投資口座を追加');
       content =
         '<form id="kf-modal-inv-account-form">' +
           '<input type="hidden" name="id" value="' + esc(acc ? acc.id : '') + '"/>' +
@@ -1487,14 +1502,14 @@
           '</div>' +
           '<div class="kf-field">' +
             '<label>口座名</label>' +
-            '<input type="text" name="name" class="kf-input" required placeholder="例: NISA④（成長投資枠）" value="' + esc(acc ? acc.name : '') + '"/>' +
+            '<input type="text" name="name" class="kf-input" required placeholder="例: ' + (group === 'ideco' ? 'iDeCo' : 'NISA④（成長投資枠）') + '" value="' + esc(defaultNewName) + '"/>' +
           '</div>' +
           '<div class="kf-field">' +
             '<label>連動する固定費ルール（毎月自動加算）</label>' +
             '<select name="linkedRuleId" class="kf-select">' +
               '<option value="">連動なし（先入れ・手動のみ）</option>' +
               rules.map(function (r) {
-                return '<option value="' + esc(r.id) + '" ' + (acc && acc.linkedRuleId === r.id ? 'selected' : '') + '>' + esc(r.name) + '（毎月 ' + yen(r.amount) + ' / ' + r.dayOfMonth + '日）</option>';
+                return '<option value="' + esc(r.id) + '" ' + (defaultLinkedRuleId === r.id ? 'selected' : '') + '>' + esc(r.name) + '（毎月 ' + yen(r.amount) + ' / ' + r.dayOfMonth + '日）</option>';
               }).join('') +
             '</select>' +
           '</div>' +
