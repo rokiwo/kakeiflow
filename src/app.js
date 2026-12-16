@@ -41,6 +41,7 @@
   // and NEVER calls pushState inside popstate (which Chromium's History Manipulation
   // Intervention would skip).
   let navSeq = 0;
+  let dismissedModalsUpToSeq = 0;
 
   function makeNavSnapshot() {
     return {
@@ -103,28 +104,32 @@
   }
 
   /**
-   * Replace current history entry (used after saving a modal form without creating duplicate back steps).
+   * Replace current history entry only when screen/modal actually changed.
    */
   function replaceNavState() {
     if (typeof window === 'undefined' || !window.history || !window.history.replaceState) return;
     try {
       armHomeHistoryEntry();
       const snap = makeNavSnapshot();
+      const curState = window.history.state;
+      if (curState && curState.kfApp && navSnapshotKey(curState.snap) === navSnapshotKey(snap)) {
+        return;
+      }
+      if (!snap.modal) {
+        dismissedModalsUpToSeq = navSeq;
+      }
       window.history.replaceState({ kfApp: true, kfSeq: navSeq, snap: snap }, '', navRouteHash(snap));
     } catch (e) {}
   }
 
   /**
-   * Close modal cleanly: if current history entry is a modal entry, step back so browser
-   * history stays 1-to-1 with visible screens.
+   * Close modal immediately and deterministically (never stuck waiting on history.back).
+   * Marks all prior modal history entries as dismissed so Android Back skips past them cleanly.
    */
   function closeModalCleanly() {
-    const curState = window.history && window.history.state;
-    if (curState && curState.kfApp && curState.snap && curState.snap.modal) {
-      window.history.back();
-      return;
-    }
+    dismissedModalsUpToSeq = navSeq;
     state.modal = null;
+    replaceNavState();
     render();
   }
 
@@ -138,8 +143,15 @@
 
     const st = ev && ev.state;
 
-    // 2. Stepped back into a previous in-app screen/modal -> restore it!
+    // 2. Stepped back into a previous in-app screen/modal
     if (st && st.kfApp && st.snap) {
+      // Skip already-dismissed modals or exact duplicate of the currently displayed screen
+      const isDismissedModal = Boolean(st.snap.modal) && st.kfSeq <= dismissedModalsUpToSeq;
+      const isSameScreen = navSnapshotKey(st.snap) === navSnapshotKey(makeNavSnapshot());
+      if (isDismissedModal || isSameScreen) {
+        window.history.back();
+        return;
+      }
       state.showExitConfirm = false;
       state.activeTab = st.snap.activeTab || 'home';
       state.accountsSubTab = st.snap.accountsSubTab || 'banks';
@@ -1778,7 +1790,7 @@
 
     return (
       '<div class="kf-modal-backdrop" id="kf-modal-backdrop">' +
-        '<div class="kf-modal" role="dialog" aria-modal="true">' +
+        '<div class="kf-modal" role="dialog" aria-modal="true" data-modal-type="' + esc(m.type) + '">' +
           '<div class="kf-modal-head">' +
             '<div class="kf-modal-title">' + title + '</div>' +
             '<button type="button" class="kf-modal-close" data-action="close-modal" aria-label="閉じる">✕</button>' +
@@ -1816,6 +1828,11 @@
     const root = document.getElementById('root');
     if (!root) return;
 
+    // Preserve modal scroll position when re-rendering the same open modal (e.g. changing fixed-cost dropdowns)
+    const prevModalEl = root.querySelector('.kf-modal');
+    const prevModalType = prevModalEl ? prevModalEl.getAttribute('data-modal-type') : null;
+    const prevModalScroll = prevModalEl ? prevModalEl.scrollTop : 0;
+
     let mainHtml = '';
     if (state.activeTab === 'home') mainHtml = renderHome();
     else if (state.activeTab === 'ledger') mainHtml = renderLedger();
@@ -1831,6 +1848,11 @@
         renderModal() +
         renderExitConfirmModal() +
       '</div>';
+
+    if (prevModalType && state.modal && state.modal.type === prevModalType) {
+      const nextModalEl = root.querySelector('.kf-modal');
+      if (nextModalEl) nextModalEl.scrollTop = prevModalScroll;
+    }
 
     bindDynamicInputs();
   }
