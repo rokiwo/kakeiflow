@@ -1227,13 +1227,16 @@
           '<span class="kf-row-sub">' + inv.snapshots.length + '週分</span>' +
         '</div>' +
         '<div class="kf-segment" style="margin-bottom:10px;">' +
-          '<button type="button" class="' + (state.chartMode === 'gain' ? 'active' : '') + '" data-action="set-chart-mode" data-mode="gain">📈 いくら増えたか（損益）</button>' +
-          '<button type="button" class="' + (state.chartMode === 'value' ? 'active' : '') + '" data-action="set-chart-mode" data-mode="value">💰 残高推移（総額）</button>' +
+          '<button type="button" class="' + (state.chartMode === 'gain' ? 'active' : '') + '" data-action="set-chart-mode" data-mode="gain">📈 増減（損益）</button>' +
+          '<button type="button" class="' + (state.chartMode === 'value' ? 'active' : '') + '" data-action="set-chart-mode" data-mode="value">💰 残高推移</button>' +
         '</div>' +
-        '<div class="kf-chip-row" style="margin-bottom:8px;">' +
-          seriesOptions.map(function (opt) {
-            return '<button type="button" class="kf-chip ' + (state.chartSeries === opt.key ? 'active' : '') + '" data-action="set-chart-series" data-series="' + esc(opt.key) + '">' + esc(opt.label) + '</button>';
-          }).join('') +
+        '<div class="kf-field" style="margin-bottom:10px;">' +
+          '<label for="kf-chart-series-sel">表示する口座</label>' +
+          '<select id="kf-chart-series-sel" class="kf-select">' +
+            seriesOptions.map(function (opt) {
+              return '<option value="' + esc(opt.key) + '" ' + (state.chartSeries === opt.key ? 'selected' : '') + '>' + esc(opt.label) + '</option>';
+            }).join('') +
+          '</select>' +
         '</div>' +
         Investments.renderChartSVG(inv, state.chartSeries, state.chartMode) +
         (snapsDesc.length > 0
@@ -2204,6 +2207,14 @@
     if (fromSel) fromSel.onchange = function (e) { state.inputForm.fromAccountId = e.target.value; };
     const toSel = document.getElementById('kf-in-to-sel');
     if (toSel) toSel.onchange = function (e) { state.inputForm.toAccountId = e.target.value; };
+
+    const chartSeriesSel = document.getElementById('kf-chart-series-sel');
+    if (chartSeriesSel) {
+      chartSeriesSel.onchange = function (e) {
+        state.chartSeries = e.target.value;
+        render();
+      };
+    }
 
     const fixedSourceSelects = document.querySelectorAll('.kf-fixed-source-sel');
     fixedSourceSelects.forEach(function (sel) {
