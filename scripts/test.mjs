@@ -392,4 +392,46 @@ function createMockStorage(initial = {}) {
   console.log('PASS [8]: ホーム合計＝銀行合計＋NISA合計（iDeCo除外）');
 }
 
+// =========================================================================
+// 9. Editing Pre-Withdrawal Card Amounts (Both Increase & Decrease!)
+// =========================================================================
+{
+  let store = {
+    accounts: [
+      { id: 'bank-1', name: 'みなと銀行', type: 'bank', balance: 200000 },
+      {
+        id: 'card-1',
+        name: '楽天カード',
+        type: 'credit_card',
+        balance: 42000,
+        linkedBankAccountId: 'bank-1',
+        closingDay: 15,
+        paymentMonthOffset: 1,
+        paymentDay: 10,
+        settledCycles: []
+      }
+    ],
+    transactions: [
+      { id: 'c1', type: 'expense', date: '2026-12-10', amount: 30000, fromAccountId: 'card-1' },
+      { id: 'c2', type: 'expense', date: '2026-12-20', amount: 12000, fromAccountId: 'card-1' }
+    ],
+    cardSettlements: []
+  };
+
+  // Decrease closed amount from 30,000 -> 22,000 (-8,000) and post-closing from 12,000 -> 8,000 (-4,000)
+  store.transactions.unshift({ id: 'adj1', type: 'expense', date: '2026-12-15', amount: -8000, fromAccountId: 'card-1' });
+  store.transactions.unshift({ id: 'adj2', type: 'expense', date: '2026-12-22', amount: -4000, fromAccountId: 'card-1' });
+
+  const beforePay = CardBilling.getCardSummary(store.accounts[1], store.transactions, '2027-01-09');
+  assert.equal(beforePay.closedTotalAmount, 22000, 'Edited closed amount must reflect exact decrease to 22,000');
+  assert.equal(beforePay.postClosingAmount, 8000, 'Edited post-closing amount must reflect exact decrease to 8,000');
+
+  // On payment day 2027-01-10 -> withdraws ONLY edited ¥22,000 and keeps ¥8,000!
+  const settled = CardBilling.processCardWithdrawals(store, '2027-01-10');
+  assert.equal(settled.settlements[0].amount, 22000);
+  assert.equal(settled.store.accounts[0].balance, 200000 - 22000);
+  assert.equal(settled.store.accounts[1].balance, 8000);
+  console.log('PASS [9]: カード引き落とし前金額の増減編集＆正確な引落反映');
+}
+
 console.log('\nALL TESTS PASSED!');

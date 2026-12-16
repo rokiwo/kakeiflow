@@ -1045,7 +1045,7 @@
                   '<span class="kf-badge kf-badge-slate">毎月' + esc(closeLabel) + '締め → ' + esc(payOffsetLabel + payLabel) + '引落</span>' +
                 '</div>' +
               '</div>' +
-              '<button type="button" class="kf-btn kf-btn-soft kf-btn-sm" data-action="open-card-modal" data-cardid="' + esc(card.id) + '">編集</button>' +
+              '<button type="button" class="kf-btn kf-btn-soft kf-btn-sm" data-action="open-card-modal" data-cardid="' + esc(card.id) + '">金額・設定</button>' +
             '</div>' +
 
             '<div class="kf-cc-split">' +
@@ -1647,6 +1647,9 @@
       const curOffset = existing && typeof existing.paymentMonthOffset === 'number' ? existing.paymentMonthOffset : 1;
       const curPay = existing ? existing.paymentDay : 27;
       const curBank = existing ? existing.linkedBankAccountId : (banks[0] ? banks[0].id : '');
+      const todayStr = CardBilling.todayYMD();
+      const existingSummary = existing ? CardBilling.getCardSummary(existing, state.store.transactions, todayStr) : null;
+      const canEditClosed = !existing || (existingSummary && (existingSummary.closedTotalAmount > 0 || existingSummary.lastClosedCycle.paymentDate > todayStr));
 
       content =
         '<form id="kf-modal-card-form">' +
@@ -1690,8 +1693,24 @@
             '<label>引き落とし日</label>' +
             '<select name="paymentDay" class="kf-select">' + dayOptions(curPay) + '</select>' +
           '</div>' +
-          (!existing
-            ? '<details class="kf-details" style="margin-bottom:12px;">' +
+          (existing
+            ? '<div style="background:var(--surface-soft);border:1px solid var(--border);border-radius:13px;padding:12px;margin-bottom:12px;">' +
+                '<div style="font-size:12px;font-weight:900;color:var(--navy);margin-bottom:8px;">✏️ 引き落とし前の金額を編集</div>' +
+                '<div class="kf-grid-2">' +
+                  '<div class="kf-field" style="margin:0;">' +
+                    '<label>次回確定分（' + esc(fmtDateShort(existingSummary.nextPaymentDate)) + '引落）</label>' +
+                    '<input type="number" inputmode="numeric" name="editClosed" class="kf-input num" min="0" value="' + esc(existingSummary.closedTotalAmount) + '" ' + (canEditClosed ? '' : 'disabled') + '/>' +
+                  '</div>' +
+                  '<div class="kf-field" style="margin:0;">' +
+                    '<label>締め日以降（' + esc(fmtDateShort(existingSummary.currentOpenCycle.closingDate)) + '締め）</label>' +
+                    '<input type="number" inputmode="numeric" name="editPost" class="kf-input num" min="0" value="' + esc(existingSummary.postClosingAmount) + '"/>' +
+                  '</div>' +
+                '</div>' +
+                (!canEditClosed
+                  ? '<div class="kf-row-sub kf-mt-8" style="white-space:normal;">※ 今月の引き落とし日を過ぎているため、これからの利用額は「締め日以降」側に入ります。</div>'
+                  : '<div class="kf-row-sub kf-mt-8" style="white-space:normal;">※ ポイント利用や明細ズレがある場合、引き落とし前の金額を直接修正できます。</div>') +
+              '</div>'
+            : '<details class="kf-details" style="margin-bottom:12px;">' +
                 '<summary>初期利用額を入力する（任意）</summary>' +
                 '<div class="kf-grid-2 kf-mt-8">' +
                   '<div class="kf-field" style="margin:0;">' +
@@ -1703,8 +1722,7 @@
                     '<input type="number" inputmode="numeric" name="initialPost" class="kf-input num" value="0"/>' +
                   '</div>' +
                 '</div>' +
-              '</details>'
-            : '') +
+              '</details>') +
           '<div class="kf-row-sub" style="margin-bottom:12px;">※ 引き落とし日になると、登録口座から<strong>締め日までの累計加算分のみ</strong>を自動引き落とし＆リセットします。</div>' +
           '<div class="kf-flex-gap">' +
             '<button type="submit" class="kf-btn kf-btn-primary" style="flex:1;">保存する</button>' +
@@ -2774,6 +2792,55 @@
           });
           return cardObj;
         });
+
+        // Apply pre-withdrawal amount adjustments if user edited 次回確定分 / 締め日以降の利用額
+        if (cardObj) {
+          const curSum = CardBilling.getCardSummary(cardObj, nextTxs, today);
+          const editClosedRaw = fd.get('editClosed');
+          const editPostRaw = fd.get('editPost');
+
+          if (editClosedRaw !== null && editClosedRaw !== '') {
+            const targetClosed = Math.max(0, Math.round(Number(editClosedRaw) || 0));
+            const diffClosed = targetClosed - curSum.closedTotalAmount;
+            const targetClosedDate =
+              (curSum.billedGroups[0] && curSum.billedGroups[0].cycle.closingDate) ||
+              (curSum.dueGroups[0] && curSum.dueGroups[0].cycle.closingDate) ||
+              (curSum.lastClosedCycle.paymentDate > today ? curSum.lastClosedCycle.closingDate : null);
+            if (diffClosed !== 0 && targetClosedDate) {
+              nextTxs.unshift({
+                id: 'tx-card-adj-closed-' + Date.now(),
+                type: 'expense',
+                date: targetClosedDate,
+                amount: diffClosed,
+                fromAccountId: cardObj.id,
+                category: '貯金・その他積立',
+                subCategory: '残高調整',
+                description: name + ' 引落確定額の修正',
+                source: 'manual',
+                createdAt: new Date().toISOString()
+              });
+            }
+          }
+
+          if (editPostRaw !== null && editPostRaw !== '') {
+            const targetPost = Math.max(0, Math.round(Number(editPostRaw) || 0));
+            const diffPost = targetPost - curSum.postClosingAmount;
+            if (diffPost !== 0) {
+              nextTxs.unshift({
+                id: 'tx-card-adj-post-' + (Date.now() + 1),
+                type: 'expense',
+                date: today,
+                amount: diffPost,
+                fromAccountId: cardObj.id,
+                category: '貯金・その他積立',
+                subCategory: '残高調整',
+                description: name + ' 締め後利用額の修正',
+                source: 'manual',
+                createdAt: new Date().toISOString()
+              });
+            }
+          }
+        }
       } else {
         const newId = 'acc-card-' + Date.now();
         cardObj = {

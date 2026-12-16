@@ -109,7 +109,7 @@
         tx.fromAccountId === cardId &&
         tx.type === 'expense' &&
         !tx.settledCycleKey &&
-        Number(tx.amount) > 0
+        Number(tx.amount) !== 0
       );
     });
   }
@@ -149,9 +149,15 @@
       entry.transactions.push(tx);
     });
 
-    const sortedGroups = Array.from(cycleMap.values()).sort(function (a, b) {
-      return a.cycle.closingDate < b.cycle.closingDate ? -1 : 1;
-    });
+    const sortedGroups = Array.from(cycleMap.values())
+      .map(function (grp) {
+        grp.amount = Math.max(0, grp.amount);
+        return grp;
+      })
+      .filter(function (grp) { return grp.amount > 0; })
+      .sort(function (a, b) {
+        return a.cycle.closingDate < b.cycle.closingDate ? -1 : 1;
+      });
 
     const dueGroups = [];
     const billedGroups = [];
