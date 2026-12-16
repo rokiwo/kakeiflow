@@ -674,10 +674,13 @@
     return (
       '<section class="kf-card">' +
         '<input type="search" class="kf-input" id="kf-ledger-search" placeholder="店名・メモ・費目で検索..." value="' + esc(state.ledgerSearch) + '" style="margin-bottom:10px;"/>' +
-        '<div class="kf-chip-row">' +
-          chips.map(function (c) {
-            return '<button type="button" class="kf-chip ' + (state.ledgerFilter === c.key ? 'active' : '') + '" data-action="set-ledger-filter" data-filter="' + c.key + '">' + c.label + '</button>';
-          }).join('') +
+        '<div class="kf-field" style="margin-bottom:6px;">' +
+          '<label for="kf-ledger-filter-sel">絞り込み</label>' +
+          '<select id="kf-ledger-filter-sel" class="kf-select">' +
+            chips.map(function (c) {
+              return '<option value="' + esc(c.key) + '" ' + (state.ledgerFilter === c.key ? 'selected' : '') + '>' + esc(c.label) + '</option>';
+            }).join('') +
+          '</select>' +
         '</div>' +
         '<div class="kf-flex-between kf-mt-8" style="font-size:12px;font-weight:800;color:var(--text-sub);">' +
           '<span>表示 ' + filtered.length + '件</span>' +
@@ -2207,6 +2210,14 @@
     if (fromSel) fromSel.onchange = function (e) { state.inputForm.fromAccountId = e.target.value; };
     const toSel = document.getElementById('kf-in-to-sel');
     if (toSel) toSel.onchange = function (e) { state.inputForm.toAccountId = e.target.value; };
+
+    const ledgerFilterSel = document.getElementById('kf-ledger-filter-sel');
+    if (ledgerFilterSel) {
+      ledgerFilterSel.onchange = function (e) {
+        state.ledgerFilter = e.target.value;
+        render();
+      };
+    }
 
     const chartSeriesSel = document.getElementById('kf-chart-series-sel');
     if (chartSeriesSel) {

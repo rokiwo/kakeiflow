@@ -606,20 +606,7 @@ button, input, select, textarea {
   margin-top: 2px;
 }
 
-/* Chart */
-.kf-chip-row {
-  display: flex;
-  width: 100%;
-  max-width: 100%;
-  min-width: 0;
-  gap: 6px;
-  overflow-x: auto;
-  padding-bottom: 4px;
-  scrollbar-width: none;
-  -webkit-overflow-scrolling: touch;
-}
-
-.kf-chip-row::-webkit-scrollbar { display: none; }
+/* Chips */
 
 .kf-chip {
   border: 1px solid var(--border-strong);
