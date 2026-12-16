@@ -223,10 +223,12 @@ function createMockStorage(initial = {}) {
   assert.equal(inv.idecoTotal.value, 138000);
   assert.equal(inv.wowTotal, 28000);
 
-  const svgAll = Investments.renderChartSVG(inv, 'all');
-  const svgOne = Investments.renderChartSVG(inv, 'inv-nisa-3');
-  assert.ok(svgAll.includes('<svg') && svgAll.includes('<polyline'), 'All chart renders SVG polyline');
-  assert.ok(svgOne.includes('NISA③'), 'Individual NISA account chart renders cleanly');
+  const svgGain = Investments.renderChartSVG(inv, 'all', 'gain');
+  const svgVal = Investments.renderChartSVG(inv, 'all', 'value');
+  const svgOne = Investments.renderChartSVG(inv, 'inv-nisa-3', 'gain');
+  assert.ok(svgGain.includes('<svg') && svgGain.includes('増減・損益') && svgGain.includes('+¥'), 'Gain chart renders net profit (+¥) and zero line');
+  assert.ok(svgVal.includes('<svg') && svgVal.includes('<polyline'), 'Value chart renders SVG polyline');
+  assert.ok(svgOne.includes('NISA③'), 'Individual NISA account gain chart renders cleanly');
   console.log('PASS [4]: 3銀行プリセット・NISA複数口座(3+追加)・年数/月数累計・毎週金曜チャート');
 }
 

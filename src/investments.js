@@ -353,16 +353,18 @@
 
   /**
    * Render SVG line chart for seriesKey:
-   * 'all' | 'nisa_total' | 'ideco_total' | <investmentAccountId>
+   *   seriesKey: 'all' | 'nisa_total' | 'ideco_total' | <investmentAccountId>
+   *   mode: 'gain' (default: いくら増えているか = 評価額 - 元本) | 'value' (評価額 vs 元本)
    */
-  function renderChartSVG(summary, seriesKey) {
+  function renderChartSVG(summary, seriesKey, mode) {
+    const chartMode = mode === 'value' ? 'value' : 'gain';
     const list = summary.snapshots || [];
     if (list.length === 0) {
       return (
         '<div class="kf-chart-empty">' +
           '<div class="kf-chart-empty-icon">📈</div>' +
           '<div class="kf-chart-empty-title">まだ金曜日の記録がありません</div>' +
-          '<div class="kf-chart-empty-sub">毎週金曜日にNISA・iDeCoの合計金額を入力すると、推移チャートが自動で描かれます</div>' +
+          '<div class="kf-chart-empty-sub">毎週金曜日にNISA・iDeCoの現在の金額を入力すると、いくら増えているかのチャートが自動で描かれます</div>' +
         '</div>'
       );
     }
@@ -405,37 +407,55 @@
     }
 
     const points = list.map(function (s) {
+      const val = getVal(s);
+      const principal = getPrincipal(s);
+      const gain = val - principal;
+      const pct = principal > 0 ? (gain / principal) * 100 : 0;
       return {
         date: s.date,
         label: s.date.slice(5).replace('-', '/'),
-        val: getVal(s),
-        principal: getPrincipal(s)
+        val: val,
+        principal: principal,
+        gain: gain,
+        pct: pct
       };
     });
 
     const W = 360;
-    const H = 185;
-    const padL = 52;
+    const H = 190;
+    const padL = 56;
     const padR = 16;
-    const padT = 18;
+    const padT = 22;
     const padB = 28;
     const plotW = W - padL - padR;
     const plotH = H - padT - padB;
 
+    const latestPt = points[points.length - 1];
+    if (chartMode === 'gain') {
+      color = latestPt.gain >= 0 ? '#059669' : '#E11D48';
+    }
+
     const allNums = [];
-    points.forEach(function (p) {
-      allNums.push(p.val);
-      if (p.principal > 0) allNums.push(p.principal);
-    });
+    if (chartMode === 'gain') {
+      allNums.push(0); // Always show ¥0 break-even reference line
+      points.forEach(function (p) { allNums.push(p.gain); });
+    } else {
+      points.forEach(function (p) {
+        allNums.push(p.val);
+        if (p.principal > 0) allNums.push(p.principal);
+      });
+    }
+
     let minV = Math.min.apply(null, allNums);
     let maxV = Math.max.apply(null, allNums);
     if (minV === maxV) {
-      minV = Math.max(0, minV - Math.max(5000, Math.round(maxV * 0.1)));
-      maxV = maxV + Math.max(5000, Math.round(maxV * 0.1));
+      const pad = Math.max(5000, Math.round(Math.abs(maxV) * 0.15));
+      minV = chartMode === 'gain' ? minV - pad : Math.max(0, minV - pad);
+      maxV = maxV + pad;
     } else {
       const span = maxV - minV;
-      minV = Math.max(0, minV - span * 0.15);
-      maxV = maxV + span * 0.15;
+      minV = chartMode === 'gain' ? minV - span * 0.18 : Math.max(0, minV - span * 0.15);
+      maxV = maxV + span * 0.22;
     }
 
     function xAt(i) {
@@ -448,8 +468,17 @@
     }
 
     function fmtAxis(v) {
-      if (v >= 10000) return (v / 10000).toFixed(v % 10000 === 0 ? 0 : 1) + '万';
-      return '¥' + Math.round(v).toLocaleString();
+      const abs = Math.abs(v);
+      const sign = v < 0 ? '-' : (chartMode === 'gain' && v > 0 ? '+' : '');
+      if (abs >= 10000) return sign + (abs / 10000).toFixed(abs % 10000 === 0 ? 0 : 1) + '万';
+      return sign + '¥' + Math.round(abs).toLocaleString();
+    }
+
+    function fmtSigned(v) {
+      const r = Math.round(v);
+      if (r > 0) return '+¥' + r.toLocaleString();
+      if (r < 0) return '-¥' + Math.abs(r).toLocaleString();
+      return '¥0';
     }
 
     const gridHtml = [0, 0.5, 1].map(function (ratio) {
@@ -461,14 +490,22 @@
       );
     }).join('');
 
-    const valCoords = points.map(function (p, i) { return xAt(i).toFixed(1) + ',' + yAt(p.val).toFixed(1); });
+    const zeroY = chartMode === 'gain' ? yAt(0) : (padT + plotH);
+    const zeroLineHtml = chartMode === 'gain'
+      ? '<line x1="' + padL + '" y1="' + zeroY.toFixed(1) + '" x2="' + (W - padR) + '" y2="' + zeroY.toFixed(1) + '" stroke="#94A3B8" stroke-dasharray="4 3" stroke-width="1.3"/>'
+      : '';
+
+    const mainCoords = points.map(function (p, i) {
+      const yVal = chartMode === 'gain' ? p.gain : p.val;
+      return xAt(i).toFixed(1) + ',' + yAt(yVal).toFixed(1);
+    });
     const priCoords = points.map(function (p, i) { return xAt(i).toFixed(1) + ',' + yAt(p.principal).toFixed(1); });
 
     const areaPath =
       points.length > 1
-        ? 'M ' + xAt(0).toFixed(1) + ',' + (padT + plotH).toFixed(1) +
-          ' L ' + valCoords.join(' L ') +
-          ' L ' + xAt(points.length - 1).toFixed(1) + ',' + (padT + plotH).toFixed(1) + ' Z'
+        ? 'M ' + xAt(0).toFixed(1) + ',' + zeroY.toFixed(1) +
+          ' L ' + mainCoords.join(' L ') +
+          ' L ' + xAt(points.length - 1).toFixed(1) + ',' + zeroY.toFixed(1) + ' Z'
         : '';
 
     const hasPrincipal = points.some(function (p) { return p.principal > 0; });
@@ -479,15 +516,22 @@
     }).join('');
 
     const dots = points.map(function (p, i) {
+      const yVal = chartMode === 'gain' ? p.gain : p.val;
       const cx = xAt(i).toFixed(1);
-      const cy = yAt(p.val).toFixed(1);
+      const cy = yAt(yVal).toFixed(1);
       const isLast = i === points.length - 1;
+      const dotColor = chartMode === 'gain' ? (p.gain >= 0 ? '#059669' : '#E11D48') : color;
+      const pctStr = p.principal > 0 ? ' (' + (p.gain >= 0 ? '+' : '') + p.pct.toFixed(1) + '%)' : '';
+      const calloutText = chartMode === 'gain'
+        ? fmtSigned(p.gain) + pctStr
+        : '¥' + p.val.toLocaleString();
+
       return (
-        '<circle cx="' + cx + '" cy="' + cy + '" r="' + (isLast ? '4.5' : '3') + '" fill="#FFFFFF" stroke="' + color + '" stroke-width="2.2">' +
-          '<title>' + p.date + ' 評価額: ¥' + p.val.toLocaleString() + ' / 元本: ¥' + p.principal.toLocaleString() + '</title>' +
+        '<circle cx="' + cx + '" cy="' + cy + '" r="' + (isLast ? '4.5' : '3') + '" fill="#FFFFFF" stroke="' + dotColor + '" stroke-width="2.2">' +
+          '<title>' + p.date + ' 現在額: ¥' + p.val.toLocaleString() + ' / 元本: ¥' + p.principal.toLocaleString() + ' / 損益: ' + fmtSigned(p.gain) + pctStr + '</title>' +
         '</circle>' +
         (isLast
-          ? '<text x="' + cx + '" y="' + Math.max(12, Number(cy) - 8).toFixed(1) + '" text-anchor="' + (points.length === 1 ? 'middle' : 'end') + '" font-size="10" font-weight="800" fill="' + color + '">¥' + p.val.toLocaleString() + '</text>'
+          ? '<text x="' + cx + '" y="' + Math.max(13, Number(cy) - 8).toFixed(1) + '" text-anchor="' + (points.length === 1 ? 'middle' : 'end') + '" font-size="10.5" font-weight="800" fill="' + dotColor + '">' + calloutText + '</text>'
           : '')
       );
     }).join('');
@@ -495,19 +539,21 @@
     return (
       '<svg viewBox="0 0 ' + W + ' ' + H + '" class="kf-svg-chart" role="img" aria-label="' + label + ' 推移チャート">' +
         gridHtml +
-        (areaPath ? '<path d="' + areaPath + '" fill="' + color + '" fill-opacity="0.12"/>' : '') +
-        (hasPrincipal && points.length > 1
+        zeroLineHtml +
+        (areaPath ? '<path d="' + areaPath + '" fill="' + color + '" fill-opacity="0.14"/>' : '') +
+        (chartMode === 'value' && hasPrincipal && points.length > 1
           ? '<polyline fill="none" stroke="#94A3B8" stroke-width="1.5" stroke-dasharray="4 3" points="' + priCoords.join(' ') + '"/>'
           : '') +
         (points.length > 1
-          ? '<polyline fill="none" stroke="' + color + '" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" points="' + valCoords.join(' ') + '"/>'
+          ? '<polyline fill="none" stroke="' + color + '" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" points="' + mainCoords.join(' ') + '"/>'
           : '') +
         dots +
         xLabels +
       '</svg>' +
       '<div class="kf-chart-legend">' +
-        '<span><i style="background:' + color + '"></i>' + label + '（評価額）</span>' +
-        (hasPrincipal ? '<span><i class="dashed"></i>投資元本</span>' : '') +
+        (chartMode === 'gain'
+          ? '<span><i style="background:' + color + '"></i>' + label + '（増減・損益）</span><span><i class="dashed"></i>元本ライン（±¥0）</span>'
+          : '<span><i style="background:' + color + '"></i>' + label + '（現在額）</span>' + (hasPrincipal ? '<span><i class="dashed"></i>投資元本</span>' : '')) +
       '</div>'
     );
   }

@@ -17,7 +17,8 @@
     selectedMonth: CardBilling.todayYMD().slice(0, 7),
     ledgerFilter: 'all', // 'all' | 'variable' | 'fixed' | 'income' | 'card' | 'transfer'
     ledgerSearch: '',
-    chartSeries: 'all', // 'all' | 'nisa_total' | 'nisa_recurring' | 'nisa_lump' | 'ideco'
+    chartSeries: 'all', // 'all' | 'nisa_total' | 'ideco_total' | <invAccId>
+    chartMode: 'gain', // 'gain' (いくら増えているか) | 'value' (残高推移)
     inputForm: {
       type: 'expense', // 'expense' | 'income' | 'transfer'
       amount: '',
@@ -1090,18 +1091,22 @@
         '</div>' +
       '</section>' +
 
-      // 4. Weekly Friday Valuation Chart
+      // 4. Weekly Friday Valuation Chart (default: いくら増えているか / 損益推移)
       '<section class="kf-card">' +
         '<div class="kf-sec-head">' +
-          '<div class="kf-sec-title">📊 毎週金曜の資産チャート</div>' +
+          '<div class="kf-sec-title">📊 毎週金曜の推移チャート</div>' +
           '<span class="kf-row-sub">' + inv.snapshots.length + '週分</span>' +
+        '</div>' +
+        '<div class="kf-segment" style="margin-bottom:10px;">' +
+          '<button type="button" class="' + (state.chartMode === 'gain' ? 'active' : '') + '" data-action="set-chart-mode" data-mode="gain">📈 いくら増えたか（損益）</button>' +
+          '<button type="button" class="' + (state.chartMode === 'value' ? 'active' : '') + '" data-action="set-chart-mode" data-mode="value">💰 残高推移（総額）</button>' +
         '</div>' +
         '<div class="kf-chip-row" style="margin-bottom:8px;">' +
           seriesOptions.map(function (opt) {
             return '<button type="button" class="kf-chip ' + (state.chartSeries === opt.key ? 'active' : '') + '" data-action="set-chart-series" data-series="' + esc(opt.key) + '">' + esc(opt.label) + '</button>';
           }).join('') +
         '</div>' +
-        Investments.renderChartSVG(inv, state.chartSeries) +
+        Investments.renderChartSVG(inv, state.chartSeries, state.chartMode) +
         (snapsDesc.length > 0
           ? '<details class="kf-details kf-mt-12">' +
               '<summary>🗓️ 金曜日の記録履歴（' + snapsDesc.length + '件）</summary>' +
@@ -1110,6 +1115,10 @@
                   const tot = inv.items.reduce(function (sum, it) {
                     return sum + Investments.getSnapshotValueForAccount(sn, it.account);
                   }, 0);
+                  const pri = inv.items.reduce(function (sum, it) {
+                    return sum + Investments.getSnapshotPrincipalForAccount(sn, it.account);
+                  }, 0);
+                  const diff = tot - pri;
                   const nisaSum = inv.nisaItems.reduce(function (sum, it) {
                     return sum + Investments.getSnapshotValueForAccount(sn, it.account);
                   }, 0);
@@ -1124,7 +1133,10 @@
                           '<div class="kf-row-sub num">NISA計 ' + yen(nisaSum) + ' / iDeCo ' + yen(idecoSum) + '</div>' +
                         '</div>' +
                       '</div>' +
-                      '<div class="kf-row-right"><div class="kf-row-amount num text-indigo">' + yen(tot) + '</div></div>' +
+                      '<div class="kf-row-right">' +
+                        '<div class="kf-row-amount num ' + (diff >= 0 ? 'text-emerald' : 'text-rose') + '">' + signedYen(diff) + '</div>' +
+                        '<div class="kf-row-sub num">現在額 ' + yen(tot) + '</div>' +
+                      '</div>' +
                     '</button>'
                   );
                 }).join('') +
@@ -1426,22 +1438,26 @@
             '<label>記録日（毎週金曜日）</label>' +
             '<input type="date" name="date" class="kf-input" value="' + esc(defaultDate) + '" required/>' +
           '</div>' +
-          '<div class="kf-row-sub" style="margin-bottom:10px;white-space:normal;">NISA・iDeCo それぞれの<strong>現在の評価額（合計金額）</strong>を入力してください（元本との差額＝損益とチャートが自動更新されます）。</div>' +
+          '<div class="kf-row-sub" style="margin-bottom:10px;white-space:normal;">証券画面に表示されている<strong>現在の金額（評価額）</strong>をそのまま入力してください。元本からいくら増減しているかを自動計算してチャートにします。</div>' +
 
           inv.items.map(function (it) {
             const acc = it.account;
             const val = existingSnap
               ? Investments.getSnapshotValueForAccount(existingSnap, acc)
               : it.value;
-            const prevVal = baseSnap ? Investments.getSnapshotValueForAccount(baseSnap, acc) : null;
+            const diff = val - it.principal;
+            const pct = it.principal > 0 ? ((diff / it.principal) * 100).toFixed(1) : null;
             const inputId = 'kf-fri-' + acc.id;
+            const previewId = 'kf-fri-prev-' + acc.id;
             return (
               '<div class="kf-field">' +
-                '<label>' + esc(acc.icon || '📈') + ' ' + esc(acc.name) + (it.monthsCount > 0 ? '（累計 ' + esc(it.durationLabel) + '）' : '') + '</label>' +
-                '<input type="number" inputmode="numeric" id="' + esc(inputId) + '" name="val_' + esc(acc.id) + '" class="kf-input num" value="' + esc(val) + '" required/>' +
-                '<div class="kf-flex-gap" style="margin-top:4px;">' +
-                  '<span class="kf-row-sub">元本 ' + yen(it.principal) + (prevVal !== null ? ' / 前回 ' + yen(prevVal) : '') + '</span>' +
-                  '<button type="button" class="kf-link-btn" data-action="apply-delta" data-target="' + esc(inputId) + '">±変動額を足す</button>' +
+                '<label>' + esc(acc.icon || '📈') + ' ' + esc(acc.name) + ' の現在の金額（円）</label>' +
+                '<input type="number" inputmode="numeric" id="' + esc(inputId) + '" name="val_' + esc(acc.id) + '" class="kf-input num kf-fri-val-input" data-principal="' + esc(it.principal) + '" data-preview="' + esc(previewId) + '" value="' + esc(val) + '" required/>' +
+                '<div class="kf-flex-between" style="margin-top:4px;">' +
+                  '<span class="kf-row-sub num">元本 ' + yen(it.principal) + '</span>' +
+                  '<span id="' + esc(previewId) + '" class="kf-row-sub num ' + (diff >= 0 ? 'text-emerald' : 'text-rose') + '" style="font-weight:800;">' +
+                    '増減 ' + signedYen(diff) + (pct !== null ? ' (' + (diff >= 0 ? '+' : '') + pct + '%)' : '') +
+                  '</span>' +
                 '</div>' +
               '</div>'
             );
@@ -1927,6 +1943,20 @@
       };
     });
 
+    const friValInputs = document.querySelectorAll('.kf-fri-val-input');
+    friValInputs.forEach(function (inp) {
+      inp.oninput = function () {
+        const pri = Number(inp.getAttribute('data-principal')) || 0;
+        const previewEl = document.getElementById(inp.getAttribute('data-preview'));
+        if (!previewEl) return;
+        const val = Number(inp.value) || 0;
+        const diff = val - pri;
+        const pct = pri > 0 ? ((diff / pri) * 100).toFixed(1) : null;
+        previewEl.className = 'kf-row-sub num ' + (diff >= 0 ? 'text-emerald' : 'text-rose');
+        previewEl.textContent = '増減 ' + signedYen(diff) + (pct !== null ? ' (' + (diff >= 0 ? '+' : '') + pct + '%)' : '');
+      };
+    });
+
     const importJson = document.getElementById('kf-import-json');
     if (importJson) {
       importJson.onchange = function (e) {
@@ -2006,6 +2036,9 @@
       render();
     } else if (action === 'set-chart-series') {
       state.chartSeries = btn.getAttribute('data-series');
+      render();
+    } else if (action === 'set-chart-mode') {
+      state.chartMode = btn.getAttribute('data-mode') === 'value' ? 'value' : 'gain';
       render();
     } else if (action === 'set-input-type') {
       state.inputForm.type = btn.getAttribute('data-type');
