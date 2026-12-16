@@ -1239,13 +1239,18 @@ details.kf-details[open] summary::after {
    */
   function getUnsettledCardExpenses(transactions, cardId) {
     return (transactions || []).filter(function (tx) {
-      return (
-        tx &&
-        (tx.fromAccountId === cardId || tx.linkedBankAccountId === cardId) &&
-        tx.type === 'expense' &&
-        !tx.settledCycleKey &&
-        Number(tx.amount) !== 0
-      );
+      if (!tx || tx.settledCycleKey || Number(tx.amount) === 0) return false;
+      // Include:
+      // 1) Direct card expenses (fromAccountId === cardId, type === 'expense')
+      // 2) Card charges to e-money / transfers out of card (fromAccountId === cardId, type === 'transfer')
+      // 3) Reserve withdrawals paid via this credit card (linkedBankAccountId === cardId, type === 'expense')
+      if (tx.fromAccountId === cardId && (tx.type === 'expense' || tx.type === 'transfer')) {
+        return true;
+      }
+      if (tx.linkedBankAccountId === cardId && tx.type === 'expense') {
+        return true;
+      }
+      return false;
     });
   }
 
@@ -4137,16 +4142,26 @@ details.kf-details[open] summary::after {
         '</div>' +
         '<div class="kf-list">' +
           cashList.map(function (a) {
+            const isEmoney = a.type === 'emoney';
+            const chargeSrc = isEmoney && a.chargeSourceAccountId ? getAccountById(a.chargeSourceAccountId) : null;
             return (
-              '<button type="button" class="kf-row" data-action="open-account-modal" data-accid="' + esc(a.id) + '">' +
-                '<div class="kf-row-left">' +
+              '<div class="kf-row" style="cursor:default;">' +
+                '<button type="button" class="kf-row-left" style="border:none;background:transparent;padding:0;text-align:left;cursor:pointer;" data-action="open-account-modal" data-accid="' + esc(a.id) + '">' +
                   '<div class="kf-icon-box">' + esc(a.icon || '👛') + '</div>' +
-                  '<div class="kf-row-title">' + esc(a.name) + '</div>' +
-                '</div>' +
-                '<div class="kf-row-right">' +
+                  '<div style="min-width:0;">' +
+                    '<div class="kf-row-title">' + esc(a.name) + '</div>' +
+                    (isEmoney
+                      ? '<div class="kf-row-sub">' + esc(chargeSrc ? ('チャージ元：' + chargeSrc.icon + ' ' + chargeSrc.name) : 'タップで残高・チャージ元設定') + '</div>'
+                      : '<div class="kf-row-sub">タップで残高を修正</div>') +
+                  '</div>' +
+                '</button>' +
+                '<div class="kf-flex-gap" style="flex-shrink:0;">' +
                   '<div class="kf-row-amount num">' + yen(a.balance) + '</div>' +
+                  (isEmoney
+                    ? '<button type="button" class="kf-btn kf-btn-soft kf-btn-sm" data-action="open-charge-modal" data-accid="' + esc(a.id) + '">チャージ</button>'
+                    : '') +
                 '</div>' +
-              '</button>'
+              '</div>'
             );
           }).join('') +
         '</div>' +
@@ -4604,6 +4619,8 @@ details.kf-details[open] summary::after {
       const curDeductOnDeposit = existing ? Boolean(existing.deductBankOnDeposit) : false;
       const curAutoCat = existing ? (existing.autoMatchCategory || '') : '';
       const curAutoKw = existing ? (existing.autoMatchKeyword || '') : '';
+      const cashAccs = (state.store.accounts || []).filter(function (a) { return a.type === 'cash'; });
+      const curChargeSrc = existing ? (existing.chargeSourceAccountId || '') : (cashAccs[0] ? cashAccs[0].id : '');
 
       content =
         '<form id="kf-modal-account-form">' +
@@ -4624,6 +4641,30 @@ details.kf-details[open] summary::after {
             '<label>現在残高（円）</label>' +
             '<input type="number" inputmode="numeric" name="balance" class="kf-input num" required value="' + esc(existing ? existing.balance : 0) + '"/>' +
           '</div>' +
+          (accType === 'emoney'
+            ? '<div class="kf-field">' +
+                '<label>デフォルトのチャージ元（現金・クレカ・銀行）</label>' +
+                '<select name="chargeSourceAccountId" class="kf-select">' +
+                  '<option value="">指定なし（チャージ時に選択）</option>' +
+                  (cashAccs.length > 0
+                    ? '<optgroup label="👛 現金">' + cashAccs.map(function (c) {
+                        return '<option value="' + esc(c.id) + '" ' + (curChargeSrc === c.id ? 'selected' : '') + '>' + esc(c.icon + ' ' + c.name) + '</option>';
+                      }).join('') + '</optgroup>'
+                    : '') +
+                  (cards.length > 0
+                    ? '<optgroup label="💳 クレジットカード">' + cards.map(function (c) {
+                        return '<option value="' + esc(c.id) + '" ' + (curChargeSrc === c.id ? 'selected' : '') + '>' + esc(c.icon + ' ' + c.name) + '</option>';
+                      }).join('') + '</optgroup>'
+                    : '') +
+                  (banks.length > 0
+                    ? '<optgroup label="🏦 銀行口座">' + banks.map(function (b) {
+                        return '<option value="' + esc(b.id) + '" ' + (curChargeSrc === b.id ? 'selected' : '') + '>' + esc(b.icon + ' ' + b.name) + '</option>';
+                      }).join('') + '</optgroup>'
+                    : '') +
+                '</select>' +
+              '</div>' +
+              '<div class="kf-row-sub" style="margin-bottom:10px;white-space:normal;">※ クレジットカードをチャージ元にすると、チャージ額がカード請求に加算されます（買い物時の二重支出は起きません）。</div>'
+            : '') +
           (accType === 'reserve'
             ? '<div class="kf-field">' +
                 '<label>使うときの支払先（銀行 or クレジットカード）</label>' +
@@ -4678,6 +4719,59 @@ details.kf-details[open] summary::after {
               ? '<button type="button" class="kf-btn kf-btn-danger-soft" data-action="delete-account" data-id="' + esc(existing.id) + '">削除</button>'
               : '') +
           '</div>' +
+        '</form>';
+    }
+
+    else if (m.type === 'emoney-charge') {
+      const targetAcc = m.data && m.data.accId ? getAccountById(m.data.accId) : null;
+      if (!targetAcc) return '';
+      const allAccs = state.store.accounts || [];
+      const cashAccs = allAccs.filter(function (a) { return a.type === 'cash'; });
+      const cards = allAccs.filter(function (a) { return a.type === 'credit_card'; });
+      const banks = allAccs.filter(function (a) { return a.type === 'bank'; });
+      const defSrc = targetAcc.chargeSourceAccountId || (cashAccs[0] ? cashAccs[0].id : (cards[0] ? cards[0].id : (banks[0] ? banks[0].id : '')));
+      const quickCharges = [1000, 3000, 5000, 10000];
+
+      title = '⚡ ' + targetAcc.name + ' へチャージ';
+      content =
+        '<form id="kf-modal-charge-form">' +
+          '<input type="hidden" name="toAccountId" value="' + esc(targetAcc.id) + '"/>' +
+          '<div class="kf-row-sub" style="margin-bottom:10px;">現在残高：<strong class="num" style="color:var(--navy);">' + yen(targetAcc.balance) + '</strong></div>' +
+          '<div class="kf-field">' +
+            '<label>チャージ金額（円）</label>' +
+            '<input type="number" inputmode="numeric" id="kf-charge-amt" name="amount" class="kf-input num" min="1" required placeholder="例: 3000"/>' +
+            '<div class="kf-flex-gap" style="margin-top:6px;">' +
+              quickCharges.map(function (v) {
+                return '<button type="button" class="kf-btn kf-btn-soft kf-btn-sm num" data-action="add-charge-quick" data-val="' + v + '">+' + v.toLocaleString() + '</button>';
+              }).join('') +
+            '</div>' +
+          '</div>' +
+          '<div class="kf-field">' +
+            '<label>チャージ元（どこからチャージするか）</label>' +
+            '<select name="fromAccountId" class="kf-select" required>' +
+              (cashAccs.length > 0
+                ? '<optgroup label="👛 現金">' + cashAccs.map(function (c) {
+                    return '<option value="' + esc(c.id) + '" ' + (defSrc === c.id ? 'selected' : '') + '>' + esc(c.icon + ' ' + c.name) + '（残高 ' + yen(c.balance) + '）</option>';
+                  }).join('') + '</optgroup>'
+                : '') +
+              (cards.length > 0
+                ? '<optgroup label="💳 クレジットカード">' + cards.map(function (c) {
+                    return '<option value="' + esc(c.id) + '" ' + (defSrc === c.id ? 'selected' : '') + '>' + esc(c.icon + ' ' + c.name) + '（カード請求に加算）</option>';
+                  }).join('') + '</optgroup>'
+                : '') +
+              (banks.length > 0
+                ? '<optgroup label="🏦 銀行口座">' + banks.map(function (b) {
+                    return '<option value="' + esc(b.id) + '" ' + (defSrc === b.id ? 'selected' : '') + '>' + esc(b.icon + ' ' + b.name) + '（残高 ' + yen(b.balance) + '）</option>';
+                  }).join('') + '</optgroup>'
+                : '') +
+            '</select>' +
+          '</div>' +
+          '<div class="kf-field">' +
+            '<label>チャージ日</label>' +
+            '<input type="date" name="date" class="kf-input" value="' + esc(CardBilling.todayYMD()) + '" required/>' +
+          '</div>' +
+          '<div class="kf-row-sub" style="margin-bottom:12px;white-space:normal;">※ チャージは残高移動として記録されます（支出に二重計上されません）。クレカからのチャージはカード請求に自動加算されます。</div>' +
+          '<button type="submit" class="kf-btn kf-btn-primary kf-btn-block">⚡ チャージを実行する</button>' +
         '</form>';
     }
 
@@ -5668,6 +5762,15 @@ details.kf-details[open] summary::after {
       state.modal = { type: 'loan-prepay', data: { loanId: btn.getAttribute('data-loanid') || '' } };
       pushNavState();
       render();
+    } else if (action === 'open-charge-modal') {
+      state.modal = { type: 'emoney-charge', data: { accId: btn.getAttribute('data-accid') || '' } };
+      pushNavState();
+      render();
+    } else if (action === 'add-charge-quick') {
+      const el = document.getElementById('kf-charge-amt');
+      if (el) {
+        el.value = String((Number(el.value) || 0) + Number(btn.getAttribute('data-val')));
+      }
     } else if (action === 'open-reserve-spend-modal') {
       state.modal = { type: 'reserve-spend', data: { accId: btn.getAttribute('data-accid') || '' } };
       pushNavState();
@@ -5910,19 +6013,21 @@ details.kf-details[open] summary::after {
 
       const iconMap = { bank: '🏦', cash: '👛', emoney: '📱', reserve: '🐖' };
       const colorMap = { bank: '#059669', cash: '#2563EB', emoney: '#0284C7', reserve: '#64748B' };
-      const reservePatch = type === 'reserve'
+      const extraPatch = type === 'reserve'
         ? {
             linkedBankAccountId: String(fd.get('linkedBankAccountId') || ''),
             deductBankOnDeposit: fd.get('deductBankOnDeposit') === 'on',
             autoMatchCategory: String(fd.get('autoMatchCategory') || '').trim(),
             autoMatchKeyword: String(fd.get('autoMatchKeyword') || '').trim()
           }
-        : {};
+        : type === 'emoney'
+          ? { chargeSourceAccountId: String(fd.get('chargeSourceAccountId') || '') }
+          : {};
 
       let nextAccounts;
       if (id) {
         nextAccounts = state.store.accounts.map(function (a) {
-          return a.id === id ? Object.assign({}, a, { name: name, balance: balance }, reservePatch) : a;
+          return a.id === id ? Object.assign({}, a, { name: name, balance: balance }, extraPatch) : a;
         });
       } else {
         const newAcc = Object.assign({
@@ -5932,11 +6037,53 @@ details.kf-details[open] summary::after {
           icon: iconMap[type] || '🏦',
           balance: balance,
           color: colorMap[type] || '#059669'
-        }, reservePatch);
+        }, extraPatch);
         nextAccounts = state.store.accounts.concat([newAcc]);
       }
       state.modal = null;
       commitStore(Object.assign({}, state.store, { accounts: nextAccounts }), '「' + name + '」を保存しました');
+    }
+
+    else if (formId === 'kf-modal-charge-form') {
+      const fd = new FormData(form);
+      const toAccountId = String(fd.get('toAccountId') || '');
+      const fromAccountId = String(fd.get('fromAccountId') || '');
+      const amt = Math.max(0, Math.round(Number(fd.get('amount')) || 0));
+      const date = String(fd.get('date') || CardBilling.todayYMD());
+      const toAcc = getAccountById(toAccountId);
+      const fromAcc = getAccountById(fromAccountId);
+      if (!toAcc || !fromAcc || amt <= 0) return;
+
+      const tx = {
+        id: 'tx-charge-' + Date.now(),
+        type: 'transfer',
+        date: date,
+        amount: amt,
+        fromAccountId: fromAccountId,
+        toAccountId: toAccountId,
+        category: 'チャージ',
+        subCategory: '電子マネーチャージ',
+        description: toAcc.name + ' チャージ（' + fromAcc.name + 'より）',
+        source: 'manual',
+        createdAt: new Date().toISOString()
+      };
+
+      // Also remember the chosen charge source as default if none was set yet
+      let nextAccounts = StoreAPI.applyTransactionToAccounts(state.store.accounts, tx, 1).map(function (a) {
+        if (a.id === toAccountId && !a.chargeSourceAccountId) {
+          return Object.assign({}, a, { chargeSourceAccountId: fromAccountId });
+        }
+        return a;
+      });
+      const nextTxs = [tx].concat(state.store.transactions || []);
+      let nextStore = Object.assign({}, state.store, { accounts: nextAccounts, transactions: nextTxs });
+      nextStore = CardBilling.processCardWithdrawals(nextStore, CardBilling.todayYMD()).store;
+
+      state.modal = null;
+      commitStore(
+        nextStore,
+        '⚡ ' + fromAcc.name + ' → ' + toAcc.name + ' へ ' + yen(amt) + ' チャージしました'
+      );
     }
 
     else if (formId === 'kf-modal-reserve-spend-form') {

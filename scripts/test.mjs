@@ -511,4 +511,72 @@ function createMockStorage(initial = {}) {
   console.log('PASS [10]: 積立からクレカ払い（使用時:積立-＆クレカ+＆銀行±0 → 引落日:銀行から1回だけ-＆締め後維持）');
 }
 
+// =========================================================================
+// 11. E-Money Charging (Cash -> Halows, Credit Card -> PayPay + Card Billing!)
+// =========================================================================
+{
+  let store = {
+    accounts: [
+      { id: 'bank-minato', name: 'みなと銀行', type: 'bank', balance: 200000 },
+      { id: 'cash-1', name: '現金', type: 'cash', balance: 10000 },
+      { id: 'em-halows', name: 'ハローズカード', type: 'emoney', balance: 500, chargeSourceAccountId: 'cash-1' },
+      { id: 'em-paypay', name: 'PayPay', type: 'emoney', balance: 1000, chargeSourceAccountId: 'card-1' },
+      {
+        id: 'card-1',
+        name: '楽天カード',
+        type: 'credit_card',
+        balance: 0,
+        linkedBankAccountId: 'bank-minato',
+        closingDay: 15,
+        paymentMonthOffset: 1,
+        paymentDay: 10,
+        settledCycles: []
+      }
+    ],
+    transactions: [],
+    cardSettlements: []
+  };
+
+  // 1) Charge ¥3,000 from 現金 -> ハローズカード
+  const chargeCash = {
+    id: 'tx-chg-1',
+    type: 'transfer',
+    date: '2026-12-10',
+    amount: 3000,
+    fromAccountId: 'cash-1',
+    toAccountId: 'em-halows',
+    category: 'チャージ'
+  };
+  store.accounts = StoreAPI.applyTransactionToAccounts(store.accounts, chargeCash, 1);
+  store.transactions.unshift(chargeCash);
+  assert.equal(store.accounts.find((a) => a.id === 'cash-1').balance, 7000, 'Cash decreases by ¥3,000');
+  assert.equal(store.accounts.find((a) => a.id === 'em-halows').balance, 3500, 'Halows increases by ¥3,000');
+
+  // 2) Charge ¥10,000 from 楽天カード -> PayPay (before closing day 12/15)
+  const chargeCard = {
+    id: 'tx-chg-2',
+    type: 'transfer',
+    date: '2026-12-12',
+    amount: 10000,
+    fromAccountId: 'card-1',
+    toAccountId: 'em-paypay',
+    category: 'チャージ'
+  };
+  store.accounts = StoreAPI.applyTransactionToAccounts(store.accounts, chargeCard, 1);
+  store.transactions.unshift(chargeCard);
+  assert.equal(store.accounts.find((a) => a.id === 'em-paypay').balance, 11000, 'PayPay increases by ¥10,000');
+  assert.equal(store.accounts.find((a) => a.id === 'bank-minato').balance, 200000, 'Bank untouched before card payment day');
+
+  const cardSum = CardBilling.getCardSummary(store.accounts[4], store.transactions, '2027-01-09');
+  assert.equal(cardSum.closedTotalAmount, 10000, 'Card charge ¥10,000 appears in closed card bill');
+
+  // On payment day 2027-01-10 -> bank deducts ¥10,000, card resets to ¥0, PayPay stays ¥11,000!
+  const settled = CardBilling.processCardWithdrawals(store, '2027-01-10');
+  assert.equal(settled.settlements[0].amount, 10000);
+  assert.equal(settled.store.accounts.find((a) => a.id === 'bank-minato').balance, 190000);
+  assert.equal(settled.store.accounts.find((a) => a.id === 'card-1').balance, 0);
+  assert.equal(settled.store.accounts.find((a) => a.id === 'em-paypay').balance, 11000);
+  console.log('PASS [11]: 電子マネーチャージ（現金→ハローズ / クレカ→PayPay＆カード引落連動）');
+}
+
 console.log('\nALL TESTS PASSED!');

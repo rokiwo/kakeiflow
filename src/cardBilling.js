@@ -104,13 +104,18 @@
    */
   function getUnsettledCardExpenses(transactions, cardId) {
     return (transactions || []).filter(function (tx) {
-      return (
-        tx &&
-        (tx.fromAccountId === cardId || tx.linkedBankAccountId === cardId) &&
-        tx.type === 'expense' &&
-        !tx.settledCycleKey &&
-        Number(tx.amount) !== 0
-      );
+      if (!tx || tx.settledCycleKey || Number(tx.amount) === 0) return false;
+      // Include:
+      // 1) Direct card expenses (fromAccountId === cardId, type === 'expense')
+      // 2) Card charges to e-money / transfers out of card (fromAccountId === cardId, type === 'transfer')
+      // 3) Reserve withdrawals paid via this credit card (linkedBankAccountId === cardId, type === 'expense')
+      if (tx.fromAccountId === cardId && (tx.type === 'expense' || tx.type === 'transfer')) {
+        return true;
+      }
+      if (tx.linkedBankAccountId === cardId && tx.type === 'expense') {
+        return true;
+      }
+      return false;
     });
   }
 
