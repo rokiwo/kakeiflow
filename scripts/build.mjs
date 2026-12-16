@@ -8,7 +8,7 @@ const srcDir = path.join(rootDir, 'src');
 
 const template = fs.readFileSync(path.join(srcDir, 'template.html'), 'utf8');
 const css = fs.readFileSync(path.join(srcDir, 'styles.css'), 'utf8');
-const jsFiles = ['cardBilling.js', 'investments.js', 'store.js', 'app.js'];
+const jsFiles = ['cardBilling.js', 'investments.js', 'loans.js', 'store.js', 'app.js'];
 const jsBundle = jsFiles
   .map((f) => `/* --- ${f} --- */\n` + fs.readFileSync(path.join(srcDir, f), 'utf8'))
   .join('\n\n');

@@ -7,6 +7,7 @@
 
   const CardBilling = window.KFCardBilling;
   const Investments = window.KFInvestments;
+  const Loans = window.KFLoans;
   const StoreAPI = window.KFStore;
 
   const state = {
@@ -364,6 +365,8 @@
 
     const monthStats = computeMonthMetrics(state.selectedMonth);
     const inv = Investments.getInvestmentSummary(state.store);
+    const loanSummary = Loans.getLoanSummary(state.store);
+    const bankPlusNisaTotal = bankTotal + inv.nisaTotal.value;
 
     const budget = Number(state.settings.monthlyBudget) || 0;
     const budgetRatio = budget > 0 ? Math.min(100, Math.round((monthStats.variableExpense / budget) * 100)) : 0;
@@ -385,14 +388,17 @@
         '</div>';
     }
 
-    // 2. Hero Card
+    // 2. Hero Card (銀行口座合計 ＋ NISA合計 ※iDeCoは含めない)
     html +=
       '<section class="kf-card-hero">' +
         '<div class="kf-hero-label">' +
-          '<span>🏦 銀行口座 合計残高</span>' +
+          '<span>💰 合計残高（銀行＋NISA）</span>' +
           '<button type="button" class="kf-link-btn" style="color:#FDBA74;" data-action="go-accounts" data-sub="banks">口座管理 ›</button>' +
         '</div>' +
-        '<div class="kf-hero-amount num">' + yen(bankTotal) + '</div>' +
+        '<div class="kf-hero-amount num">' + yen(bankPlusNisaTotal) + '</div>' +
+        '<div style="font-size:11.5px;color:rgba(255,255,255,0.78);margin-top:4px;" class="num">' +
+          '🏦 銀行 ' + yen(bankTotal) + ' ＋ 📈 NISA ' + yen(inv.nisaTotal.value) + '（iDeCoは別枠）' +
+        '</div>' +
         '<div class="kf-hero-grid">' +
           '<div>' +
             '<div class="kf-hero-stat-label">今月の支出</div>' +
@@ -504,6 +510,33 @@
           '<span class="num" style="font-weight:800;color:var(--navy);">' + yen(otherReserveTotal) + '</span>' +
         '</div>' +
       '</section>';
+
+    // 5b. Compact Loan Summary Card on Home (if configured)
+    if (loanSummary.items.some(function (it) { return it.loan.isConfigured; })) {
+      html +=
+        '<section class="kf-card">' +
+          '<div class="kf-sec-head">' +
+            '<div class="kf-sec-title">🏠 ローン残高</div>' +
+            '<button type="button" class="kf-link-btn" data-action="go-accounts" data-sub="banks">管理・繰上返済 ›</button>' +
+          '</div>' +
+          '<div class="kf-list">' +
+            loanSummary.items.filter(function (it) { return it.loan.isConfigured; }).map(function (it) {
+              return (
+                '<button type="button" class="kf-row" data-action="go-accounts" data-sub="banks">' +
+                  '<div class="kf-row-left">' +
+                    '<div class="kf-icon-box">🏠</div>' +
+                    '<div style="min-width:0;">' +
+                      '<div class="kf-row-title">' + esc(it.loan.name) + '</div>' +
+                      '<div class="kf-row-sub">' + esc(it.remainingLabel) + '</div>' +
+                    '</div>' +
+                  '</div>' +
+                  '<div class="kf-row-right"><div class="kf-row-amount num text-rose">' + yen(it.remaining) + '</div></div>' +
+                '</button>'
+              );
+            }).join('') +
+          '</div>' +
+        '</section>';
+    }
 
     // 6. Compact Variable Budget Bar (only if budget > 0)
     if (budget > 0) {
@@ -721,16 +754,45 @@
             '</div>'
           : '') +
 
-        // Payment / Account picker
+        // Payment / Account picker (includes bank-internal reserves for withdrawal spending!)
         (f.type === 'expense'
-          ? '<div class="kf-field">' +
-              '<label>支払元（口座・カード・現金）</label>' +
-              '<div class="kf-acc-pills">' +
-                usableFrom.map(function (a) {
-                  return '<button type="button" class="kf-acc-pill ' + (f.fromAccountId === a.id ? 'active' : '') + '" data-action="set-input-from" data-id="' + esc(a.id) + '">' + esc(a.icon) + ' ' + esc(a.name) + '</button>';
-                }).join('') +
-              '</div>' +
-            '</div>'
+          ? (function () {
+              const reserveSources = accounts.filter(function (a) {
+                return a.type === 'reserve' && !StoreAPI.isExternalInvestmentReserve(a.id);
+              });
+              const selectedFrom = getAccountById(f.fromAccountId);
+              const isSelectedReserve = selectedFrom && selectedFrom.type === 'reserve';
+              const linkedBank = isSelectedReserve && selectedFrom.linkedBankAccountId
+                ? getAccountById(selectedFrom.linkedBankAccountId)
+                : null;
+              return (
+                '<div class="kf-field">' +
+                  '<label>支払元（口座・カード・現金）</label>' +
+                  '<div class="kf-acc-pills">' +
+                    usableFrom.map(function (a) {
+                      return '<button type="button" class="kf-acc-pill ' + (f.fromAccountId === a.id ? 'active' : '') + '" data-action="set-input-from" data-id="' + esc(a.id) + '">' + esc(a.icon) + ' ' + esc(a.name) + '</button>';
+                    }).join('') +
+                  '</div>' +
+                  (reserveSources.length > 0
+                    ? '<details class="kf-details kf-mt-8" ' + (isSelectedReserve ? 'open' : '') + '>' +
+                        '<summary>🐖 積立口座から支払う' + (isSelectedReserve ? '（選択中：' + esc(selectedFrom.name) + '）' : '') + '</summary>' +
+                        '<div class="kf-acc-pills kf-mt-8">' +
+                          reserveSources.map(function (r) {
+                            return '<button type="button" class="kf-acc-pill ' + (f.fromAccountId === r.id ? 'active' : '') + '" data-action="set-input-from" data-id="' + esc(r.id) + '">' + esc(r.icon) + ' ' + esc(r.name) + '</button>';
+                          }).join('') +
+                        '</div>' +
+                        (isSelectedReserve
+                          ? '<div class="kf-row-sub kf-mt-8" style="white-space:normal;">' +
+                              (linkedBank
+                                ? '🔗 <strong>' + esc(selectedFrom.name) + '</strong> と連動口座（<strong>' + esc(linkedBank.name) + '</strong>）の両方から差し引かれます'
+                                : '※ ' + esc(selectedFrom.name) + ' の残高のみ差し引かれます（銀行連動なし）') +
+                            '</div>'
+                          : '') +
+                      '</details>'
+                    : '') +
+                '</div>'
+              );
+            })()
           : f.type === 'income'
             ? '<div class="kf-field">' +
                 '<label>入金先口座</label>' +
@@ -822,6 +884,7 @@
     const cashList = accounts.filter(function (a) { return a.type === 'cash' || a.type === 'emoney'; });
     const bankTotal = banks.reduce(function (s, a) { return s + (Number(a.balance) || 0); }, 0);
     const cashTotal = cashList.reduce(function (s, a) { return s + (Number(a.balance) || 0); }, 0);
+    const loanSummary = Loans.getLoanSummary(state.store);
 
     return (
       '<section class="kf-card">' +
@@ -849,6 +912,72 @@
                       '<div class="kf-row-amount num ' + (b.balance < 0 ? 'text-rose' : 'text-emerald') + '">' + yen(b.balance) + '</div>' +
                     '</div>' +
                   '</button>'
+                );
+              }).join('')) +
+        '</div>' +
+      '</section>' +
+
+      // Loan Management Section (linked to monthly fixed loan rule + prepayments!)
+      '<section class="kf-card">' +
+        '<div class="kf-sec-head">' +
+          '<div>' +
+            '<div class="kf-sec-title">🏠 ローン残高管理</div>' +
+            '<div class="kf-row-sub">残高合計：<strong class="num text-rose">' + yen(loanSummary.totalRemaining) + '</strong></div>' +
+          '</div>' +
+          '<button type="button" class="kf-btn kf-btn-soft kf-btn-sm" data-action="open-loan-modal">＋ ローン追加</button>' +
+        '</div>' +
+        '<div class="kf-list">' +
+          (loanSummary.items.length === 0
+            ? '<div class="kf-empty">ローンが登録されていません</div>'
+            : loanSummary.items.map(function (it) {
+                const l = it.loan;
+                const preps = l.prepayments || [];
+                return (
+                  '<div class="kf-row" style="cursor:default;flex-direction:column;align-items:stretch;gap:8px;">' +
+                    '<div class="kf-flex-between">' +
+                      '<div class="kf-row-left">' +
+                        '<div class="kf-icon-box">🏠</div>' +
+                        '<div style="min-width:0;">' +
+                          '<div class="kf-row-title">' + esc(l.name) + '</div>' +
+                          '<div class="kf-row-sub">' +
+                            esc(it.remainingLabel) +
+                            (it.rule ? '・毎月 ' + yen(it.monthlyAmount) + ' 自動減算' : '') +
+                          '</div>' +
+                        '</div>' +
+                      '</div>' +
+                      '<div class="kf-row-right">' +
+                        '<div class="kf-row-amount num ' + (l.isConfigured ? 'text-rose' : 'text-muted') + '">' +
+                          (l.isConfigured ? yen(it.remaining) : '未設定') +
+                        '</div>' +
+                      '</div>' +
+                    '</div>' +
+                    '<div class="kf-grid-2">' +
+                      '<button type="button" class="kf-btn kf-btn-primary kf-btn-sm" data-action="open-loan-prepay-modal" data-loanid="' + esc(l.id) + '" ' + (l.isConfigured && it.remaining > 0 ? '' : 'disabled style="opacity:0.45;"') + '>⚡ 繰り上げ返済</button>' +
+                      '<button type="button" class="kf-btn kf-btn-outline kf-btn-sm" data-action="open-loan-modal" data-loanid="' + esc(l.id) + '">⚙️ 残高・設定</button>' +
+                    '</div>' +
+                    (preps.length > 0
+                      ? '<details class="kf-details">' +
+                          '<summary>📜 繰り上げ返済履歴（' + preps.length + '件 / 計 ' + yen(it.prepaidTotal) + '）</summary>' +
+                          '<div class="kf-list kf-mt-8">' +
+                            preps.map(function (p) {
+                              const bank = getAccountById(p.fromAccountId);
+                              return (
+                                '<div class="kf-flex-between" style="font-size:12px;padding:4px 0;border-bottom:1px dashed var(--border);">' +
+                                  '<div>' +
+                                    '<div style="font-weight:800;">' + esc(p.date) + ' ' + (p.memo ? esc(p.memo) : '繰り上げ返済') + '</div>' +
+                                    '<div class="kf-row-sub">' + esc(bank ? bank.name + 'より引落' : '残高減算のみ') + '</div>' +
+                                  '</div>' +
+                                  '<div class="kf-flex-gap">' +
+                                    '<strong class="num text-emerald">-' + yen(p.amount) + '</strong>' +
+                                    '<button type="button" class="kf-link-btn text-rose" data-action="undo-loan-prepay" data-loanid="' + esc(l.id) + '" data-prepayid="' + esc(p.id) + '">取消</button>' +
+                                  '</div>' +
+                                '</div>'
+                              );
+                            }).join('') +
+                          '</div>' +
+                        '</details>'
+                      : '') +
+                  '</div>'
                 );
               }).join('')) +
         '</div>' +
@@ -1158,14 +1287,24 @@
           (reserves.length === 0
             ? '<div class="kf-empty">積立口座がありません</div>'
             : reserves.map(function (r) {
+                const linkedBank = r.linkedBankAccountId ? getAccountById(r.linkedBankAccountId) : null;
+                const linkLabel = r.deductBankOnDeposit
+                  ? '毎月銀行から別引落'
+                  : (linkedBank ? '🏦 ' + linkedBank.name + '内（使用時連動）' : '別管理（銀行連動なし）');
                 return (
-                  '<button type="button" class="kf-row" data-action="open-account-modal" data-accid="' + esc(r.id) + '">' +
-                    '<div class="kf-row-left">' +
+                  '<div class="kf-row" style="cursor:default;">' +
+                    '<button type="button" class="kf-row-left" style="border:none;background:transparent;padding:0;text-align:left;cursor:pointer;" data-action="open-account-modal" data-accid="' + esc(r.id) + '">' +
                       '<div class="kf-icon-box">' + esc(r.icon || '🐖') + '</div>' +
-                      '<div class="kf-row-title">' + esc(r.name) + '</div>' +
+                      '<div style="min-width:0;">' +
+                        '<div class="kf-row-title">' + esc(r.name) + '</div>' +
+                        '<div class="kf-row-sub">' + esc(linkLabel) + '</div>' +
+                      '</div>' +
+                    '</button>' +
+                    '<div class="kf-flex-gap" style="flex-shrink:0;">' +
+                      '<div class="kf-row-amount num">' + yen(r.balance) + '</div>' +
+                      '<button type="button" class="kf-btn kf-btn-soft kf-btn-sm" data-action="open-reserve-spend-modal" data-accid="' + esc(r.id) + '">使う</button>' +
                     '</div>' +
-                    '<div class="kf-row-right"><div class="kf-row-amount num">' + yen(r.balance) + '</div></div>' +
-                  '</button>'
+                  '</div>'
                 );
               }).join('')) +
         '</div>' +
@@ -1307,6 +1446,9 @@
         : accType === 'reserve'
           ? ['旅行積立', '家電積立', '特別費積立', '教育資金']
           : ['現金', 'PayPay', '楽天ペイ', 'Suica'];
+      const banks = (state.store.accounts || []).filter(function (a) { return a.type === 'bank'; });
+      const curLinkedBank = existing ? (existing.linkedBankAccountId || '') : (banks[0] ? banks[0].id : '');
+      const curDeductOnDeposit = existing ? Boolean(existing.deductBankOnDeposit) : false;
 
       content =
         '<form id="kf-modal-account-form">' +
@@ -1327,12 +1469,157 @@
             '<label>現在残高（円）</label>' +
             '<input type="number" inputmode="numeric" name="balance" class="kf-input num" required value="' + esc(existing ? existing.balance : 0) + '"/>' +
           '</div>' +
+          (accType === 'reserve'
+            ? '<div class="kf-field">' +
+                '<label>入っている銀行口座（積立から使うときに同時引落）</label>' +
+                '<select name="linkedBankAccountId" class="kf-select">' +
+                  '<option value="">連動なし（別通帳・現金などで別管理）</option>' +
+                  banks.map(function (b) {
+                    return '<option value="' + esc(b.id) + '" ' + (curLinkedBank === b.id ? 'selected' : '') + '>🏦 ' + esc(b.name) + '</option>';
+                  }).join('') +
+                '</select>' +
+              '</div>' +
+              '<label style="display:flex;align-items:flex-start;gap:8px;font-size:12px;font-weight:700;color:var(--text-sub);margin-bottom:12px;line-height:1.45;">' +
+                '<input type="checkbox" name="deductBankOnDeposit" style="margin-top:3px;" ' + (curDeductOnDeposit ? 'checked' : '') + '/>' +
+                '<span>毎月の固定費積立時に銀行口座から差し引く（通常はOFF：口座内で袋分け積立し、取り崩した時に連動銀行から引きます）</span>' +
+              '</label>'
+            : '') +
           '<div class="kf-flex-gap kf-mt-12">' +
             '<button type="submit" class="kf-btn kf-btn-primary" style="flex:1;">保存する</button>' +
             (existing
               ? '<button type="button" class="kf-btn kf-btn-danger-soft" data-action="delete-account" data-id="' + esc(existing.id) + '">削除</button>'
               : '') +
           '</div>' +
+        '</form>';
+    }
+
+    else if (m.type === 'reserve-spend') {
+      const reserve = m.data && m.data.accId ? getAccountById(m.data.accId) : null;
+      if (!reserve) return '';
+      const banks = (state.store.accounts || []).filter(function (a) { return a.type === 'bank'; });
+      const cats = (state.store.categoryGroups || []).filter(function (c) { return c.type !== 'income'; });
+      const defCat = reserve.defaultCategory || (cats[0] ? cats[0].name : 'その他');
+      const defBank = reserve.linkedBankAccountId || '';
+      title = '💸 ' + reserve.name + ' から使う';
+      content =
+        '<form id="kf-modal-reserve-spend-form">' +
+          '<input type="hidden" name="reserveId" value="' + esc(reserve.id) + '"/>' +
+          '<div class="kf-row-sub" style="margin-bottom:10px;white-space:normal;">現在の積立残高：<strong class="num" style="color:var(--navy);">' + yen(reserve.balance) + '</strong></div>' +
+          '<div class="kf-field">' +
+            '<label>使う金額（円）</label>' +
+            '<input type="number" inputmode="numeric" name="amount" class="kf-input num" min="1" required placeholder="例: 15000"/>' +
+          '</div>' +
+          '<div class="kf-field">' +
+            '<label>連動して引き落とす銀行口座</label>' +
+            '<select name="linkedBankAccountId" class="kf-select">' +
+              '<option value="">銀行からは引かない（積立残高のみ減算）</option>' +
+              banks.map(function (b) {
+                return '<option value="' + esc(b.id) + '" ' + (defBank === b.id ? 'selected' : '') + '>🏦 ' + esc(b.name) + '（残高 ' + yen(b.balance) + '）</option>';
+              }).join('') +
+            '</select>' +
+          '</div>' +
+          '<div class="kf-grid-2">' +
+            '<div class="kf-field">' +
+              '<label>日付</label>' +
+              '<input type="date" name="date" class="kf-input" value="' + esc(CardBilling.todayYMD()) + '" required/>' +
+            '</div>' +
+            '<div class="kf-field">' +
+              '<label>カテゴリ</label>' +
+              '<select name="category" class="kf-select">' +
+                cats.map(function (c) {
+                  return '<option value="' + esc(c.name) + '" ' + (c.name === defCat ? 'selected' : '') + '>' + esc(c.icon + ' ' + c.name) + '</option>';
+                }).join('') +
+              '</select>' +
+            '</div>' +
+          '</div>' +
+          '<div class="kf-field">' +
+            '<label>メモ（任意）</label>' +
+            '<input type="text" name="description" class="kf-input" placeholder="例: ' + esc(reserve.name + 'より支払') + '"/>' +
+          '</div>' +
+          '<button type="submit" class="kf-btn kf-btn-primary kf-btn-block kf-mt-12">積立＆連動口座から差し引く</button>' +
+        '</form>';
+    }
+
+    else if (m.type === 'loan-edit') {
+      const loanSummary = Loans.getLoanSummary(state.store);
+      const existingItem = m.data && m.data.loanId
+        ? loanSummary.items.find(function (it) { return it.loan.id === m.data.loanId; })
+        : null;
+      const loan = existingItem ? existingItem.loan : null;
+      const rules = state.store.recurringRules || [];
+      const curLinked = loan
+        ? loan.linkedRuleId
+        : (rules.some(function (r) { return r.id === 'rec-4-loan'; }) ? 'rec-4-loan' : '');
+
+      title = loan ? (loan.name + ' の設定') : '＋ ローンを追加';
+      content =
+        '<form id="kf-modal-loan-form">' +
+          '<input type="hidden" name="id" value="' + esc(loan ? loan.id : '') + '"/>' +
+          '<div class="kf-field">' +
+            '<label>ローン名</label>' +
+            '<input type="text" name="name" class="kf-input" required placeholder="例: 住宅ローン / 車ローン" value="' + esc(loan ? loan.name : '') + '"/>' +
+          '</div>' +
+          '<div class="kf-field">' +
+            '<label>現在のローン残高（合計金額・円）</label>' +
+            '<input type="number" inputmode="numeric" name="currentRemaining" class="kf-input num" min="0" required value="' + esc(existingItem && loan.isConfigured ? existingItem.remaining : '') + '" placeholder="例: 18000000"/>' +
+          '</div>' +
+          '<div class="kf-field">' +
+            '<label>毎月連動して差し引く固定費ルール</label>' +
+            '<select name="linkedRuleId" class="kf-select">' +
+              '<option value="">連動なし（手動・繰り上げのみ）</option>' +
+              rules.map(function (r) {
+                return '<option value="' + esc(r.id) + '" ' + (curLinked === r.id ? 'selected' : '') + '>' + esc(r.name) + '（毎月 ' + yen(r.amount) + ' / ' + r.dayOfMonth + '日）</option>';
+              }).join('') +
+            '</select>' +
+          '</div>' +
+          '<div class="kf-row-sub" style="margin-bottom:10px;white-space:normal;line-height:1.45;">' +
+            '※ 現時点のローン残高をそのまま入力してください（今月分が二重引き落としされることはありません）。翌月以降の返済日に自動で毎月の返済額が差し引かれます。' +
+          '</div>' +
+          '<div class="kf-flex-gap kf-mt-12">' +
+            '<button type="submit" class="kf-btn kf-btn-primary" style="flex:1;">保存する</button>' +
+            (loan
+              ? '<button type="button" class="kf-btn kf-btn-danger-soft" data-action="delete-loan" data-id="' + esc(loan.id) + '">削除</button>'
+              : '') +
+          '</div>' +
+        '</form>';
+    }
+
+    else if (m.type === 'loan-prepay') {
+      const loanSummary = Loans.getLoanSummary(state.store);
+      const item = m.data && m.data.loanId
+        ? loanSummary.items.find(function (it) { return it.loan.id === m.data.loanId; })
+        : null;
+      if (!item) return '';
+      const banks = (state.store.accounts || []).filter(function (a) { return a.type === 'bank'; });
+      title = '⚡ ' + item.loan.name + ' 繰り上げ返済';
+      content =
+        '<form id="kf-modal-loan-prepay-form">' +
+          '<input type="hidden" name="loanId" value="' + esc(item.loan.id) + '"/>' +
+          '<div class="kf-row-sub" style="margin-bottom:10px;white-space:normal;">現在のローン残高：<strong class="num text-rose">' + yen(item.remaining) + '</strong></div>' +
+          '<div class="kf-field">' +
+            '<label>繰り上げ返済額（円）</label>' +
+            '<input type="number" inputmode="numeric" name="amount" class="kf-input num" min="1" max="' + esc(item.remaining) + '" required placeholder="例: 500000"/>' +
+          '</div>' +
+          '<div class="kf-field">' +
+            '<label>引き落とし元の銀行口座</label>' +
+            '<select name="fromAccountId" class="kf-select">' +
+              banks.map(function (b) {
+                return '<option value="' + esc(b.id) + '">🏦 ' + esc(b.name) + '（残高 ' + yen(b.balance) + '）</option>';
+              }).join('') +
+              '<option value="">口座からは引かない（ローン残高だけ減らす）</option>' +
+            '</select>' +
+          '</div>' +
+          '<div class="kf-grid-2">' +
+            '<div class="kf-field">' +
+              '<label>返済日</label>' +
+              '<input type="date" name="date" class="kf-input" value="' + esc(CardBilling.todayYMD()) + '" required/>' +
+            '</div>' +
+            '<div class="kf-field">' +
+              '<label>メモ（任意）</label>' +
+              '<input type="text" name="memo" class="kf-input" placeholder="例: ボーナス返済"/>' +
+            '</div>' +
+          '</div>' +
+          '<button type="submit" class="kf-btn kf-btn-primary kf-btn-block kf-mt-12">繰り上げ返済を実行する</button>' +
         '</form>';
     }
 
@@ -1937,7 +2224,15 @@
           }
           return t;
         });
-        let nextStore = Object.assign({}, state.store, { recurringRules: nextRules, transactions: nextTxs });
+        // If this fixed cost targets a bank-internal reserve and the selected source is a bank,
+        // keep that reserve's linkedBankAccountId aligned automatically!
+        let nextAccounts = state.store.accounts;
+        if (rule.toReserveAccountId && !StoreAPI.isExternalInvestmentReserve(rule.toReserveAccountId) && acc && acc.type === 'bank') {
+          nextAccounts = state.store.accounts.map(function (a) {
+            return a.id === rule.toReserveAccountId ? Object.assign({}, a, { linkedBankAccountId: newAccId }) : a;
+          });
+        }
+        let nextStore = Object.assign({}, state.store, { accounts: nextAccounts, recurringRules: nextRules, transactions: nextTxs });
         nextStore = CardBilling.processCardWithdrawals(nextStore, CardBilling.todayYMD()).store;
         commitStore(nextStore, '「' + rule.name + '」の引落元を ' + (acc ? acc.name : '') + ' に変更しました');
       };
@@ -2104,6 +2399,18 @@
       };
       pushNavState();
       render();
+    } else if (action === 'open-loan-modal') {
+      state.modal = { type: 'loan-edit', data: { loanId: btn.getAttribute('data-loanid') || '' } };
+      pushNavState();
+      render();
+    } else if (action === 'open-loan-prepay-modal') {
+      state.modal = { type: 'loan-prepay', data: { loanId: btn.getAttribute('data-loanid') || '' } };
+      pushNavState();
+      render();
+    } else if (action === 'open-reserve-spend-modal') {
+      state.modal = { type: 'reserve-spend', data: { accId: btn.getAttribute('data-accid') || '' } };
+      pushNavState();
+      render();
     } else if (action === 'open-tx-modal') {
       state.modal = { type: 'tx-edit', data: { txId: btn.getAttribute('data-txid') } };
       pushNavState();
@@ -2187,10 +2494,28 @@
       const nextList = curList.filter(function (a) { return a.id !== id; });
       state.modal = null;
       commitStore(Object.assign({}, state.store, { investmentAccounts: nextList }), '「' + target.name + '」を削除しました');
+    } else if (action === 'delete-loan') {
+      const id = btn.getAttribute('data-id');
+      if (!window.confirm('このローンを削除しますか？')) return;
+      state.modal = null;
+      commitStore(Loans.deleteLoan(state.store, id), 'ローンを削除しました');
+    } else if (action === 'undo-loan-prepay') {
+      const loanId = btn.getAttribute('data-loanid');
+      const prepayId = btn.getAttribute('data-prepayid');
+      if (!window.confirm('この繰り上げ返済を取り消して残高を元に戻しますか？')) return;
+      const next = Loans.removePrepayment(state.store, loanId, prepayId, StoreAPI.applyTransactionToAccounts);
+      commitStore(next, '繰り上げ返済を取り消しました');
     } else if (action === 'delete-tx') {
       const id = btn.getAttribute('data-id');
       const tx = (state.store.transactions || []).find(function (t) { return t.id === id; });
       if (!tx || !window.confirm('この明細を削除しますか？')) return;
+      // If deleting a loan prepayment transaction, keep loan prepayment history in sync
+      if (tx.loanId && tx.loanPrepaymentId) {
+        const next = Loans.removePrepayment(state.store, tx.loanId, tx.loanPrepaymentId, StoreAPI.applyTransactionToAccounts);
+        state.modal = null;
+        commitStore(next, '繰り上げ返済明細を削除しました');
+        return;
+      }
       let nextAccounts = StoreAPI.applyTransactionToAccounts(state.store.accounts, tx, -1);
       const nextTxs = state.store.transactions.filter(function (t) { return t.id !== id; });
       // Sync credit card balance accurately
@@ -2247,6 +2572,12 @@
         showToast('金額を入力してください');
         return;
       }
+      const fromAccObj = f.type === 'expense' ? getAccountById(f.fromAccountId) : null;
+      const reserveLinkedBank =
+        fromAccObj && fromAccObj.type === 'reserve' && !StoreAPI.isExternalInvestmentReserve(fromAccObj.id)
+          ? (fromAccObj.linkedBankAccountId || '')
+          : undefined;
+
       const tx = {
         id: 'tx-man-' + Date.now(),
         type: f.type,
@@ -2254,6 +2585,7 @@
         amount: amt,
         fromAccountId: f.type === 'income' ? undefined : f.fromAccountId,
         toAccountId: f.type === 'expense' ? undefined : f.toAccountId,
+        linkedBankAccountId: reserveLinkedBank,
         category: f.type === 'transfer' ? '振替・資金移動' : f.category,
         subCategory: f.subCategory || '',
         description: (f.description || '').trim() || (f.type === 'transfer' ? '振替' : f.category),
@@ -2276,7 +2608,10 @@
       state.activeTab = 'home';
 
       let msg = yen(amt) + ' を記帳しました';
-      if (cardRes.settlements.length > 0) {
+      if (reserveLinkedBank) {
+        const lb = getAccountById(reserveLinkedBank);
+        msg += '（' + (lb ? lb.name : '連動銀行') + 'からも連動引落）';
+      } else if (cardRes.settlements.length > 0) {
         msg += '（カード引落も自動反映）';
       }
       commitStore(nextStore, msg);
@@ -2292,25 +2627,102 @@
 
       const iconMap = { bank: '🏦', cash: '👛', emoney: '📱', reserve: '🐖' };
       const colorMap = { bank: '#059669', cash: '#2563EB', emoney: '#0284C7', reserve: '#64748B' };
+      const reservePatch = type === 'reserve'
+        ? {
+            linkedBankAccountId: String(fd.get('linkedBankAccountId') || ''),
+            deductBankOnDeposit: fd.get('deductBankOnDeposit') === 'on'
+          }
+        : {};
 
       let nextAccounts;
       if (id) {
         nextAccounts = state.store.accounts.map(function (a) {
-          return a.id === id ? Object.assign({}, a, { name: name, balance: balance }) : a;
+          return a.id === id ? Object.assign({}, a, { name: name, balance: balance }, reservePatch) : a;
         });
       } else {
-        const newAcc = {
+        const newAcc = Object.assign({
           id: 'acc-' + type + '-' + Date.now(),
           name: name,
           type: type,
           icon: iconMap[type] || '🏦',
           balance: balance,
           color: colorMap[type] || '#059669'
-        };
+        }, reservePatch);
         nextAccounts = state.store.accounts.concat([newAcc]);
       }
       state.modal = null;
       commitStore(Object.assign({}, state.store, { accounts: nextAccounts }), '「' + name + '」を保存しました');
+    }
+
+    else if (formId === 'kf-modal-reserve-spend-form') {
+      const fd = new FormData(form);
+      const reserveId = String(fd.get('reserveId') || '');
+      const reserve = getAccountById(reserveId);
+      const amt = Math.max(0, Math.round(Number(fd.get('amount')) || 0));
+      if (!reserve || amt <= 0) return;
+
+      const linkedBankAccountId = String(fd.get('linkedBankAccountId') || '');
+      const date = String(fd.get('date') || CardBilling.todayYMD());
+      const category = String(fd.get('category') || reserve.defaultCategory || 'その他');
+      const description = String(fd.get('description') || '').trim() || (reserve.name + 'より支払');
+
+      const tx = {
+        id: 'tx-res-use-' + Date.now(),
+        type: 'expense',
+        date: date,
+        amount: amt,
+        fromAccountId: reserveId,
+        linkedBankAccountId: linkedBankAccountId,
+        category: category,
+        description: description,
+        source: 'manual',
+        createdAt: new Date().toISOString()
+      };
+      const nextAccounts = StoreAPI.applyTransactionToAccounts(state.store.accounts, tx, 1);
+      const nextTxs = [tx].concat(state.store.transactions || []);
+      const lb = linkedBankAccountId ? getAccountById(linkedBankAccountId) : null;
+      state.modal = null;
+      commitStore(
+        Object.assign({}, state.store, { accounts: nextAccounts, transactions: nextTxs }),
+        '💸 ' + reserve.name + (lb ? '＆' + lb.name : '') + ' から ' + yen(amt) + ' を差し引きました'
+      );
+    }
+
+    else if (formId === 'kf-modal-loan-form') {
+      const fd = new FormData(form);
+      const nextStore = Loans.upsertLoan(state.store, {
+        id: String(fd.get('id') || ''),
+        name: String(fd.get('name') || '').trim(),
+        currentRemaining: Number(fd.get('currentRemaining')) || 0,
+        linkedRuleId: String(fd.get('linkedRuleId') || '')
+      });
+      state.modal = null;
+      commitStore(nextStore, '🏠 ローン設定を保存しました');
+    }
+
+    else if (formId === 'kf-modal-loan-prepay-form') {
+      const fd = new FormData(form);
+      const loanId = String(fd.get('loanId') || '');
+      const amt = Math.max(0, Math.round(Number(fd.get('amount')) || 0));
+      const fromAccountId = String(fd.get('fromAccountId') || '');
+      if (!loanId || amt <= 0) return;
+      const nextStore = Loans.addPrepayment(
+        state.store,
+        {
+          loanId: loanId,
+          amount: amt,
+          fromAccountId: fromAccountId,
+          date: String(fd.get('date') || CardBilling.todayYMD()),
+          memo: String(fd.get('memo') || '')
+        },
+        StoreAPI.applyTransactionToAccounts
+      );
+      const bank = fromAccountId ? getAccountById(fromAccountId) : null;
+      state.modal = null;
+      commitStore(
+        nextStore,
+        '⚡ ' + yen(amt) + ' を繰り上げ返済しました' + (bank ? '（' + bank.name + 'より引落）' : '')
+      );
     }
 
     else if (formId === 'kf-modal-card-form') {

@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const CardBilling = require('../src/cardBilling.js');
 const Investments = require('../src/investments.js');
+const Loans = require('../src/loans.js');
 const StoreAPI = require('../src/store.js');
 
 function createMockStorage(initial = {}) {
@@ -259,6 +260,136 @@ function createMockStorage(initial = {}) {
   assert.equal(janSummary.idecoItems[0].monthsCount, 39, 'Next month auto-adds +1 month -> 39 months (3年3か月)');
   assert.equal(janSummary.idecoItems[0].durationLabel, '3年3か月（39か月）');
   console.log('PASS [5]: iDeCo/NISA現時点累計の二重加算防止＆翌月引落日での自動＋1か月/元本加算');
+}
+
+// =========================================================================
+// 6. Loan Remaining Balance (Fixed Linkage + Zero Double Deduct + Prepayment + Undo)
+// =========================================================================
+{
+  let store = StoreAPI.createDefaultStore(new Date('2026-12-17T00:00:00'));
+  // Give みなと銀行 ¥1,000,000
+  store.accounts[0].balance = 1000000;
+
+  // Set current remaining balance of 住宅ローン to ¥18,000,000 (Dec fixed ¥38,864 already exists)
+  store = Loans.upsertLoan(store, {
+    id: 'loan-housing',
+    name: '住宅ローン',
+    currentRemaining: 18000000,
+    linkedRuleId: 'rec-4-loan'
+  });
+
+  let ls = Loans.getLoanSummary(store);
+  assert.equal(ls.items[0].remaining, 18000000, 'Loan balance must be EXACT ¥18,000,000 right after setting');
+
+  // Next month (2027-01-01): fixed loan ¥38,864 runs automatically
+  const janRun = StoreAPI.runMonthlyRecurringRules(store, '2027-01-01');
+  store = janRun.store;
+  ls = Loans.getLoanSummary(store);
+  assert.equal(ls.items[0].remaining, 18000000 - 38864, 'Next month auto-deducts ¥38,864 from loan balance');
+
+  // Prepayment (繰り上げ返済) ¥500,000 from みなと銀行
+  const bankBeforePrepay = store.accounts.find((a) => a.id === 'acc-bank-minato').balance;
+  store = Loans.addPrepayment(
+    store,
+    { loanId: 'loan-housing', amount: 500000, fromAccountId: 'acc-bank-minato', date: '2027-01-15', memo: 'ボーナス' },
+    StoreAPI.applyTransactionToAccounts
+  );
+  ls = Loans.getLoanSummary(store);
+  assert.equal(ls.items[0].remaining, 18000000 - 38864 - 500000, 'Prepayment reduces loan balance immediately');
+  assert.equal(
+    store.accounts.find((a) => a.id === 'acc-bank-minato').balance,
+    bankBeforePrepay - 500000,
+    'Prepayment deducts ¥500,000 from linked bank account'
+  );
+
+  // Undo prepayment -> BOTH loan balance and bank balance restore exactly
+  const prepayId = store.loans[0].prepayments[0].id;
+  store = Loans.removePrepayment(store, 'loan-housing', prepayId, StoreAPI.applyTransactionToAccounts);
+  ls = Loans.getLoanSummary(store);
+  assert.equal(ls.items[0].remaining, 18000000 - 38864, 'Undoing prepayment restores loan balance');
+  assert.equal(
+    store.accounts.find((a) => a.id === 'acc-bank-minato').balance,
+    bankBeforePrepay,
+    'Undoing prepayment restores bank balance'
+  );
+  console.log('PASS [6]: ローン残高連動（二重引落なし・翌月自動減算・繰り上げ返済＆取消）');
+}
+
+// =========================================================================
+// 7. Reserve-Bank Linking (NO Bank Deduct on Deposit; BOTH Deducted on Spend + Reversal)
+// =========================================================================
+{
+  let store = StoreAPI.createDefaultStore(new Date('2026-12-17T00:00:00'));
+  store.accounts.find((a) => a.id === 'acc-bank-minato').balance = 500000;
+  // Utility reserve starts at ¥20,000 linked to みなと銀行 (deductBankOnDeposit: false)
+  const utilBefore = store.accounts.find((a) => a.id === 'acc-res-utility').balance;
+  assert.equal(utilBefore, 20000);
+
+  // Run Jan 2027 monthly recurring fixed costs
+  const janRun = StoreAPI.runMonthlyRecurringRules(store, '2027-01-01');
+  store = janRun.store;
+
+  // Real cash outflows ONLY:
+  // 管理費(23150) + ローン(38864) + 妻へ(5000) + 仕事投資(980) + リース(17820) + NISA(10000) + iDeCo(5000) = 100,814
+  // Bank-internal reserves (光熱費20000+医療9000+車検5000+夫婦35000+火災3000+固定資産税7500+予備5000 = 84,500) MUST NOT deduct from bank!
+  const expectedBankAfterJan = 500000 - (23150 + 38864 + 5000 + 980 + 17820 + 10000 + 5000);
+  assert.equal(
+    store.accounts.find((a) => a.id === 'acc-bank-minato').balance,
+    expectedBankAfterJan,
+    'Bank-internal reserves MUST NOT deduct from bank on monthly fixed run'
+  );
+  assert.equal(
+    store.accounts.find((a) => a.id === 'acc-res-utility').balance,
+    40000,
+    'Utility reserve MUST still increase by +¥20,000'
+  );
+
+  // Now spend ¥15,000 FROM 光熱費積立 -> BOTH 光熱費積立 and みなと銀行 must decrease by ¥15,000!
+  const spendTx = {
+    id: 'tx-res-spend-test',
+    type: 'expense',
+    date: '2027-01-20',
+    amount: 15000,
+    fromAccountId: 'acc-res-utility',
+    linkedBankAccountId: 'acc-bank-minato',
+    category: '水道・光熱費',
+    description: '電気代'
+  };
+  store.accounts = StoreAPI.applyTransactionToAccounts(store.accounts, spendTx, 1);
+  assert.equal(store.accounts.find((a) => a.id === 'acc-res-utility').balance, 25000, 'Reserve reduced by ¥15,000');
+  assert.equal(store.accounts.find((a) => a.id === 'acc-bank-minato').balance, expectedBankAfterJan - 15000, 'Linked bank ALSO reduced by ¥15,000');
+
+  // Reverse/delete that spend -> BOTH restore to exact yen!
+  store.accounts = StoreAPI.applyTransactionToAccounts(store.accounts, spendTx, -1);
+  assert.equal(store.accounts.find((a) => a.id === 'acc-res-utility').balance, 40000, 'Reserve restored on delete');
+  assert.equal(store.accounts.find((a) => a.id === 'acc-bank-minato').balance, expectedBankAfterJan, 'Linked bank restored on delete');
+  console.log('PASS [7]: 積立固定費は銀行から引かず・積立取崩時に連動銀行も同時引落＆削除時完全復元');
+}
+
+// =========================================================================
+// 8. Home Total = Bank Total + NISA Total (Strictly Excluding iDeCo)
+// =========================================================================
+{
+  let store = StoreAPI.createDefaultStore(new Date('2026-12-17T00:00:00'));
+  store.accounts.find((a) => a.id === 'acc-bank-minato').balance = 300000;
+  store.accounts.find((a) => a.id === 'acc-bank-ja').balance = 200000;
+  store = Investments.upsertWeeklySnapshot(store, {
+    date: '2026-12-18',
+    values: {
+      'inv-nisa-1': 150000,
+      'inv-nisa-2': 250000,
+      'inv-nisa-3': 100000,
+      'inv-ideco-1': 190000
+    }
+  });
+  const bankTotal = store.accounts.filter((a) => a.type === 'bank').reduce((s, a) => s + a.balance, 0);
+  const inv = Investments.getInvestmentSummary(store);
+  const homeTotal = bankTotal + inv.nisaTotal.value;
+  assert.equal(bankTotal, 500000);
+  assert.equal(inv.nisaTotal.value, 500000);
+  assert.equal(inv.idecoTotal.value, 190000);
+  assert.equal(homeTotal, 1000000, 'Home total must be Bank(500k) + NISA(500k) = 1,000,000, EXCLUDING iDeCo(190k)');
+  console.log('PASS [8]: ホーム合計＝銀行合計＋NISA合計（iDeCo除外）');
 }
 
 console.log('\nALL TESTS PASSED!');

@@ -11,12 +11,13 @@
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = factory(
       require('./cardBilling.js'),
-      require('./investments.js')
+      require('./investments.js'),
+      require('./loans.js')
     );
   } else {
-    root.KFStore = factory(root.KFCardBilling, root.KFInvestments);
+    root.KFStore = factory(root.KFCardBilling, root.KFInvestments, root.KFLoans);
   }
-})(typeof globalThis !== 'undefined' ? globalThis : window, function (CardBilling, Investments) {
+})(typeof globalThis !== 'undefined' ? globalThis : window, function (CardBilling, Investments, Loans) {
   'use strict';
 
   const STORE_KEY_PRIMARY = 'kakeiflow_store_data_permanent';
@@ -127,6 +128,10 @@
     { id: 'acc-bank-smbc', name: '三井住友銀行', type: 'bank', icon: '🏦', balance: 0, color: '#047857' }
   ];
 
+  function isExternalInvestmentReserve(accId) {
+    return accId === 'acc-res-nisa' || accId === 'acc-res-ideco';
+  }
+
   function createDefaultAccounts() {
     return [
       Object.assign({}, PRESET_BANKS[0]),
@@ -137,15 +142,15 @@
       { id: 'acc-emoney-paypay', name: 'PayPay', type: 'emoney', icon: '📱', balance: 0, color: '#EF4444' },
       { id: 'acc-emoney-halows', name: 'ハローズカード', type: 'emoney', icon: '🛒', balance: 0, color: '#16A34A' },
       { id: 'acc-emoney-trial', name: 'トライアルカード', type: 'emoney', icon: '🛒', balance: 0, color: '#0284C7' },
-      { id: 'acc-res-nisa', name: 'NISA', type: 'reserve', icon: '📈', balance: 10000, defaultCategory: '資産形成・投資', defaultSubCategory: 'NISA', color: '#4F46E5' },
-      { id: 'acc-res-ideco', name: 'iDeCo', type: 'reserve', icon: '🛡️', balance: 5000, defaultCategory: '資産形成・投資', defaultSubCategory: 'iDeCo', color: '#059669' },
-      { id: 'acc-res-utility', name: '光熱費積立', type: 'reserve', icon: '🚰', balance: 20000, defaultCategory: '水道・光熱費', defaultSubCategory: '電気・ガス・水道', color: '#2998D5' },
-      { id: 'acc-res-medical', name: '医療・保険積立', type: 'reserve', icon: '🩺', balance: 9000, defaultCategory: '医療・保険', defaultSubCategory: '病院・薬', color: '#E85C90' },
-      { id: 'acc-res-shaken', name: '車検積立', type: 'reserve', icon: '🚗', balance: 5000, defaultCategory: '自動車', defaultSubCategory: '車検・整備', color: '#4B5563' },
-      { id: 'acc-res-tax', name: '固定資産税積立', type: 'reserve', icon: '🏠', balance: 7500, defaultCategory: '住宅', defaultSubCategory: '固定資産税積立', color: '#2E9E6B' },
-      { id: 'acc-res-fire-ins', name: '地震・火災保険', type: 'reserve', icon: '🏠', balance: 3000, defaultCategory: '住宅', defaultSubCategory: '地震・火災保険', color: '#2E9E6B' },
-      { id: 'acc-res-couple', name: '夫婦貯金', type: 'reserve', icon: '💑', balance: 35000, defaultCategory: '貯金・その他積立', defaultSubCategory: '夫婦貯金', color: '#64748B' },
-      { id: 'acc-res-other', name: '予備積立', type: 'reserve', icon: '🐖', balance: 5000, defaultCategory: '貯金・その他積立', defaultSubCategory: '積立', color: '#94A3B8' }
+      { id: 'acc-res-nisa', name: 'NISA', type: 'reserve', icon: '📈', balance: 10000, deductBankOnDeposit: true, defaultCategory: '資産形成・投資', defaultSubCategory: 'NISA', color: '#4F46E5' },
+      { id: 'acc-res-ideco', name: 'iDeCo', type: 'reserve', icon: '🛡️', balance: 5000, deductBankOnDeposit: true, defaultCategory: '資産形成・投資', defaultSubCategory: 'iDeCo', color: '#059669' },
+      { id: 'acc-res-utility', name: '光熱費積立', type: 'reserve', icon: '🚰', balance: 20000, linkedBankAccountId: 'acc-bank-minato', deductBankOnDeposit: false, defaultCategory: '水道・光熱費', defaultSubCategory: '電気・ガス・水道', color: '#2998D5' },
+      { id: 'acc-res-medical', name: '医療・保険積立', type: 'reserve', icon: '🩺', balance: 9000, linkedBankAccountId: 'acc-bank-minato', deductBankOnDeposit: false, defaultCategory: '医療・保険', defaultSubCategory: '病院・薬', color: '#E85C90' },
+      { id: 'acc-res-shaken', name: '車検積立', type: 'reserve', icon: '🚗', balance: 5000, linkedBankAccountId: 'acc-bank-minato', deductBankOnDeposit: false, defaultCategory: '自動車', defaultSubCategory: '車検・整備', color: '#4B5563' },
+      { id: 'acc-res-tax', name: '固定資産税積立', type: 'reserve', icon: '🏠', balance: 7500, linkedBankAccountId: 'acc-bank-minato', deductBankOnDeposit: false, defaultCategory: '住宅', defaultSubCategory: '固定資産税積立', color: '#2E9E6B' },
+      { id: 'acc-res-fire-ins', name: '地震・火災保険', type: 'reserve', icon: '🏠', balance: 3000, linkedBankAccountId: 'acc-bank-minato', deductBankOnDeposit: false, defaultCategory: '住宅', defaultSubCategory: '地震・火災保険', color: '#2E9E6B' },
+      { id: 'acc-res-couple', name: '夫婦貯金', type: 'reserve', icon: '💑', balance: 35000, linkedBankAccountId: 'acc-bank-minato', deductBankOnDeposit: false, defaultCategory: '貯金・その他積立', defaultSubCategory: '夫婦貯金', color: '#64748B' },
+      { id: 'acc-res-other', name: '予備積立', type: 'reserve', icon: '🐖', balance: 5000, linkedBankAccountId: 'acc-bank-minato', deductBankOnDeposit: false, defaultCategory: '貯金・その他積立', defaultSubCategory: '積立', color: '#94A3B8' }
     ];
   }
 
@@ -207,11 +212,44 @@
       cardSettlements: [],
       investmentAccounts: Investments.defaultInvestmentAccounts(),
       investmentSnapshots: [],
+      loans: Loans ? Loans.defaultLoans() : [],
       migrations: {
         nonFixedResetV2: new Date().toISOString(),
-        presetBanksV3: new Date().toISOString()
+        presetBanksV3: new Date().toISOString(),
+        reserveBankLinkV4: new Date().toISOString()
       }
     };
+  }
+
+  function ensureReserveBankLinks(store) {
+    const accounts = (store.accounts || []).slice();
+    const rules = store.recurringRules || [];
+    const fallbackBank = accounts.find(function (a) { return a.type === 'bank'; });
+    const fallbackBankId = fallbackBank ? fallbackBank.id : '';
+
+    const nextAccounts = accounts.map(function (acc) {
+      if (acc.type !== 'reserve') return acc;
+      if (isExternalInvestmentReserve(acc.id)) {
+        return Object.assign({}, acc, { deductBankOnDeposit: true });
+      }
+      const next = Object.assign({}, acc);
+      if (typeof next.deductBankOnDeposit !== 'boolean') {
+        next.deductBankOnDeposit = false;
+      }
+      if (typeof next.linkedBankAccountId !== 'string') {
+        const matchedRule = rules.find(function (r) { return r && r.toReserveAccountId === acc.id; });
+        const ruleSrc = matchedRule && accounts.find(function (a) { return a.id === matchedRule.fromAccountId && a.type === 'bank'; });
+        next.linkedBankAccountId = ruleSrc ? ruleSrc.id : fallbackBankId;
+      }
+      return next;
+    });
+
+    return Object.assign({}, store, {
+      accounts: nextAccounts,
+      migrations: Object.assign({}, store.migrations || {}, {
+        reserveBankLinkV4: new Date().toISOString()
+      })
+    });
   }
 
   function ensurePresetBanks(store) {
@@ -309,18 +347,51 @@
 
   /**
    * Apply a transaction delta (+1 for add, -1 for remove) to accounts array.
+   * Reserve-bank linking rules:
+   *  1) Bank-internal reserve deposit (expense -> reserve with deductBankOnDeposit === false):
+   *     DOES NOT deduct from the bank account; only increments the reserve bucket.
+   *  2) Spending / withdrawing FROM a bank-internal reserve (expense from reserve):
+   *     Deducts from BOTH the reserve bucket AND its linked bank account!
+   *  3) External reserves (NISA / iDeCo) or reserves with deductBankOnDeposit === true:
+   *     Deducts from bank on deposit as usual.
    */
   function applyTransactionToAccounts(accounts, tx, dir) {
     const d = (Number(tx.amount) || 0) * (dir == null ? 1 : dir);
-    return (accounts || []).map(function (acc) {
+    const list = accounts || [];
+    const toAcc = tx.toAccountId ? list.find(function (a) { return a.id === tx.toAccountId; }) : null;
+    const fromAcc = tx.fromAccountId ? list.find(function (a) { return a.id === tx.fromAccountId; }) : null;
+
+    const skipFromDeduction =
+      tx.type === 'expense' &&
+      (tx.reserveAllocation === true ||
+        (tx.reserveAllocation !== false &&
+          toAcc &&
+          toAcc.type === 'reserve' &&
+          !isExternalInvestmentReserve(toAcc.id) &&
+          toAcc.deductBankOnDeposit !== true));
+
+    let linkedBankToDeduct = '';
+    if (tx.type === 'expense' && fromAcc && fromAcc.type === 'reserve' && !isExternalInvestmentReserve(fromAcc.id)) {
+      if (typeof tx.linkedBankAccountId === 'string') {
+        linkedBankToDeduct = tx.linkedBankAccountId;
+      } else if (fromAcc.linkedBankAccountId) {
+        linkedBankToDeduct = fromAcc.linkedBankAccountId;
+      }
+    }
+
+    return list.map(function (acc) {
       let bal = Number(acc.balance) || 0;
+
       if (tx.fromAccountId && acc.id === tx.fromAccountId) {
-        if (acc.type === 'credit_card') {
-          if (tx.type === 'expense' || tx.type === 'transfer') bal += d;
-        } else {
-          if (tx.type === 'expense' || tx.type === 'transfer') bal -= d;
+        if (!skipFromDeduction) {
+          if (acc.type === 'credit_card') {
+            if (tx.type === 'expense' || tx.type === 'transfer') bal += d;
+          } else {
+            if (tx.type === 'expense' || tx.type === 'transfer') bal -= d;
+          }
         }
       }
+
       if (tx.toAccountId && acc.id === tx.toAccountId) {
         if (acc.type === 'credit_card') {
           if (tx.type === 'transfer') bal = Math.max(0, bal - d);
@@ -330,6 +401,15 @@
           }
         }
       }
+
+      if (linkedBankToDeduct && acc.id === linkedBankToDeduct && acc.id !== tx.fromAccountId && acc.id !== tx.toAccountId) {
+        if (acc.type === 'credit_card') {
+          bal += d;
+        } else {
+          bal -= d;
+        }
+      }
+
       return Object.assign({}, acc, { balance: bal });
     });
   }
@@ -360,6 +440,16 @@
         return Object.assign({}, rule, { lastExecutedMonth: curMonth });
       }
 
+      const targetReserve = rule.toReserveAccountId
+        ? accounts.find(function (a) { return a.id === rule.toReserveAccountId; })
+        : null;
+      const isReserveAlloc = Boolean(
+        targetReserve &&
+        targetReserve.type === 'reserve' &&
+        !isExternalInvestmentReserve(targetReserve.id) &&
+        targetReserve.deductBankOnDeposit !== true
+      );
+
       const tx = {
         id: 'tx-fixed-' + curMonth + '-' + rule.id + '-' + Date.now(),
         type: 'expense',
@@ -367,6 +457,7 @@
         amount: Number(rule.amount) || 0,
         fromAccountId: rule.fromAccountId,
         toAccountId: rule.toReserveAccountId || undefined,
+        reserveAllocation: isReserveAlloc,
         category: rule.category || 'その他',
         subCategory: rule.subCategory || '',
         minorCategory: rule.minorCategory || '',
@@ -468,6 +559,7 @@
         cardSettlements: Array.isArray(rawStore.cardSettlements) ? rawStore.cardSettlements : [],
         investmentAccounts: Investments.normalizeInvestmentAccounts(rawStore),
         investmentSnapshots: Array.isArray(rawStore.investmentSnapshots) ? rawStore.investmentSnapshots : [],
+        loans: Loans ? Loans.normalizeLoans(rawStore) : [],
         migrations: Object.assign({}, rawStore.migrations || {})
       };
 
@@ -482,6 +574,11 @@
       // One-time migration: Ensure preset banks (みなと銀行, JAバンク, 三井住友銀行) exist
       if (!store.migrations.presetBanksV3) {
         store = ensurePresetBanks(store);
+      }
+
+      // One-time migration: Link bank-internal reserves to their bank accounts & disable bank deduction on deposit
+      if (!store.migrations.reserveBankLinkV4) {
+        store = ensureReserveBankLinks(store);
       }
     }
 
@@ -567,6 +664,7 @@
     STORE_KEY_PRIMARY: STORE_KEY_PRIMARY,
     STORE_KEY_LEGACY: STORE_KEY_LEGACY,
     DEFAULT_CATEGORIES: DEFAULT_CATEGORIES,
+    isExternalInvestmentReserve: isExternalInvestmentReserve,
     createDefaultAccounts: createDefaultAccounts,
     createDefaultRecurringRules: createDefaultRecurringRules,
     createDefaultStore: createDefaultStore,
