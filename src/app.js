@@ -1561,26 +1561,76 @@
 
     else if (m.type === 'fixed-list') {
       const rules = state.store.recurringRules || [];
-      title = '📅 固定費の管理';
+      const paySources = (state.store.accounts || []).filter(function (a) { return a.type !== 'reserve'; });
+      const activeRules = rules.filter(function (r) { return r.isActive; });
+
+      // Group active fixed total by deduction account
+      const byAcc = new Map();
+      activeRules.forEach(function (r) {
+        const key = r.fromAccountId || '__none__';
+        byAcc.set(key, (byAcc.get(key) || 0) + (Number(r.amount) || 0));
+      });
+      const summaryBadges = Array.from(byAcc.entries()).map(function (pair) {
+        const acc = getAccountById(pair[0]);
+        return '<span class="kf-badge kf-badge-slate num">' + esc(acc ? (acc.icon + ' ' + acc.name) : '未設定') + '：' + yen(pair[1]) + '</span>';
+      }).join('');
+
+      function buildSourceOptions(selectedId) {
+        const banks = paySources.filter(function (a) { return a.type === 'bank'; });
+        const cards = paySources.filter(function (a) { return a.type === 'credit_card'; });
+        const others = paySources.filter(function (a) { return a.type !== 'bank' && a.type !== 'credit_card'; });
+        let opts = '';
+        if (banks.length > 0) {
+          opts += '<optgroup label="🏦 銀行口座">' + banks.map(function (a) {
+            return '<option value="' + esc(a.id) + '" ' + (selectedId === a.id ? 'selected' : '') + '>' + esc(a.icon + ' ' + a.name) + '</option>';
+          }).join('') + '</optgroup>';
+        }
+        if (cards.length > 0) {
+          opts += '<optgroup label="💳 クレジットカード">' + cards.map(function (a) {
+            return '<option value="' + esc(a.id) + '" ' + (selectedId === a.id ? 'selected' : '') + '>' + esc(a.icon + ' ' + a.name) + '</option>';
+          }).join('') + '</optgroup>';
+        }
+        if (others.length > 0) {
+          opts += '<optgroup label="👛 現金・電子マネー">' + others.map(function (a) {
+            return '<option value="' + esc(a.id) + '" ' + (selectedId === a.id ? 'selected' : '') + '>' + esc(a.icon + ' ' + a.name) + '</option>';
+          }).join('') + '</optgroup>';
+        }
+        return opts;
+      }
+
+      title = '📅 固定費の管理（引き落とし元設定）';
       content =
-        '<div class="kf-flex-between" style="margin-bottom:12px;">' +
-          '<span class="kf-row-sub">毎月自動で計上される固定費・積立です</span>' +
-          '<button type="button" class="kf-btn kf-btn-primary kf-btn-sm" data-action="open-fixed-edit">＋ 固定費追加</button>' +
+        '<div class="kf-flex-between" style="margin-bottom:10px;">' +
+          '<span class="kf-row-sub">各固定費をどの銀行・カードから落とすか選べます</span>' +
+          '<button type="button" class="kf-btn kf-btn-primary kf-btn-sm" data-action="open-fixed-edit">＋ 追加</button>' +
         '</div>' +
+        (summaryBadges
+          ? '<div style="background:var(--surface-soft);border:1px solid var(--border);border-radius:12px;padding:10px;margin-bottom:12px;">' +
+              '<div style="font-size:11px;font-weight:800;color:var(--text-sub);margin-bottom:6px;">口座・カード別の毎月の固定費合計</div>' +
+              '<div class="kf-flex-gap">' + summaryBadges + '</div>' +
+            '</div>'
+          : '') +
         '<div class="kf-list">' +
           rules.map(function (r) {
-            const acc = getAccountById(r.fromAccountId);
             return (
-              '<button type="button" class="kf-row" style="' + (r.isActive ? '' : 'opacity:0.5;') + '" data-action="open-fixed-edit" data-ruleid="' + esc(r.id) + '">' +
-                '<div class="kf-row-left">' +
-                  '<div class="kf-icon-box">' + esc(getCategoryIcon(r.category)) + '</div>' +
-                  '<div>' +
-                    '<div class="kf-row-title">' + esc(r.name) + (r.isActive ? '' : '（停止中）') + '</div>' +
-                    '<div class="kf-row-sub">毎月' + r.dayOfMonth + '日・' + esc(acc ? acc.name : '') + '</div>' +
+              '<div class="kf-row" style="cursor:default;flex-direction:column;align-items:stretch;gap:8px;' + (r.isActive ? '' : 'opacity:0.55;') + '">' +
+                '<div class="kf-flex-between">' +
+                  '<div class="kf-row-left">' +
+                    '<div class="kf-icon-box">' + esc(getCategoryIcon(r.category)) + '</div>' +
+                    '<div style="min-width:0;">' +
+                      '<div class="kf-row-title">' + esc(r.name) + (r.isActive ? '' : '（停止中）') + '</div>' +
+                      '<div class="kf-row-sub">毎月' + r.dayOfMonth + '日・<strong class="num" style="color:var(--navy);">' + yen(r.amount) + '</strong></div>' +
+                    '</div>' +
                   '</div>' +
+                  '<button type="button" class="kf-btn kf-btn-soft kf-btn-sm" data-action="open-fixed-edit" data-ruleid="' + esc(r.id) + '">詳細編集</button>' +
                 '</div>' +
-                '<div class="kf-row-right"><div class="kf-row-amount num">' + yen(r.amount) + '</div></div>' +
-              '</button>'
+                '<div style="display:flex;align-items:center;gap:8px;">' +
+                  '<span style="font-size:11.5px;font-weight:800;color:var(--text-sub);white-space:nowrap;">引落元：</span>' +
+                  '<select class="kf-select kf-fixed-source-sel" data-ruleid="' + esc(r.id) + '" style="min-height:36px;padding:5px 10px;font-size:13px;">' +
+                    buildSourceOptions(r.fromAccountId) +
+                  '</select>' +
+                '</div>' +
+              '</div>'
             );
           }).join('') +
         '</div>';
@@ -1810,6 +1860,31 @@
     if (fromSel) fromSel.onchange = function (e) { state.inputForm.fromAccountId = e.target.value; };
     const toSel = document.getElementById('kf-in-to-sel');
     if (toSel) toSel.onchange = function (e) { state.inputForm.toAccountId = e.target.value; };
+
+    const fixedSourceSelects = document.querySelectorAll('.kf-fixed-source-sel');
+    fixedSourceSelects.forEach(function (sel) {
+      sel.onchange = function (e) {
+        const ruleId = sel.getAttribute('data-ruleid');
+        const newAccId = e.target.value;
+        const rule = (state.store.recurringRules || []).find(function (r) { return r.id === ruleId; });
+        const acc = getAccountById(newAccId);
+        if (!rule) return;
+        const curMonth = CardBilling.todayYMD().slice(0, 7);
+        const nextRules = state.store.recurringRules.map(function (r) {
+          return r.id === ruleId ? Object.assign({}, r, { fromAccountId: newAccId }) : r;
+        });
+        // Update current month's fixed tx attribution cleanly without altering manual bank balances
+        const nextTxs = (state.store.transactions || []).map(function (t) {
+          if (t.recurringRuleId === ruleId && String(t.date || '').startsWith(curMonth)) {
+            return Object.assign({}, t, { fromAccountId: newAccId });
+          }
+          return t;
+        });
+        let nextStore = Object.assign({}, state.store, { recurringRules: nextRules, transactions: nextTxs });
+        nextStore = CardBilling.processCardWithdrawals(nextStore, CardBilling.todayYMD()).store;
+        commitStore(nextStore, '「' + rule.name + '」の引落元を ' + (acc ? acc.name : '') + ' に変更しました');
+      };
+    });
 
     const importJson = document.getElementById('kf-import-json');
     if (importJson) {
@@ -2353,8 +2428,23 @@
       const nextRules = existing
         ? state.store.recurringRules.map(function (r) { return r.id === id ? ruleObj : r; })
         : (state.store.recurringRules || []).concat([ruleObj]);
+      const curMonth = CardBilling.todayYMD().slice(0, 7);
+      const nextTxs = existing
+        ? (state.store.transactions || []).map(function (t) {
+            if (t.recurringRuleId === id && String(t.date || '').startsWith(curMonth)) {
+              return Object.assign({}, t, {
+                fromAccountId: ruleObj.fromAccountId,
+                toAccountId: ruleObj.toReserveAccountId || undefined,
+                description: ruleObj.name
+              });
+            }
+            return t;
+          })
+        : state.store.transactions;
+      let nextStore = Object.assign({}, state.store, { recurringRules: nextRules, transactions: nextTxs });
+      nextStore = CardBilling.processCardWithdrawals(nextStore, CardBilling.todayYMD()).store;
       state.modal = { type: 'fixed-list' };
-      commitStore(Object.assign({}, state.store, { recurringRules: nextRules }), '固定費を保存しました');
+      commitStore(nextStore, '固定費を保存しました');
     }
 
     else if (formId === 'kf-modal-budget-form') {
