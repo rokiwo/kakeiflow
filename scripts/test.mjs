@@ -579,4 +579,85 @@ function createMockStorage(initial = {}) {
   console.log('PASS [11]: 電子マネーチャージ（現金→ハローズ / クレカ→PayPay＆カード引落連動）');
 }
 
+// =========================================================================
+// Test 12: Audit Regression (積立カード払い明細編集・マイナスカード調整・繰り上げ編集)
+// =========================================================================
+{
+  let store = {
+    accounts: [
+      { id: 'bank-1', name: 'みなと銀行', type: 'bank', balance: 200000 },
+      { id: 'card-1', name: '楽天カード', type: 'credit_card', balance: 0, closingDay: 15, paymentDay: 10, paymentMonthOffset: 1, linkedBankAccountId: 'bank-1' },
+      { id: 'res-gas', name: 'ガソリン積立', type: 'reserve', balance: 15000, linkedBankAccountId: 'card-1', deductBankOnDeposit: false }
+    ],
+    transactions: [],
+    recurringRules: [],
+    loans: [{ id: 'loan-1', name: '住宅ローン', baseRemaining: 1000000, linkedRuleId: '', prepayments: [] }]
+  };
+
+  // 1) Reserve-linked credit card expense: ¥5,000, then edited to ¥6,500
+  const oldTx = {
+    id: 'tx-gas-1',
+    type: 'expense',
+    date: '2026-12-10',
+    amount: 5000,
+    fromAccountId: 'res-gas',
+    linkedBankAccountId: 'card-1',
+    category: '自動車',
+    description: 'ガソリン給油'
+  };
+  store.accounts = StoreAPI.applyTransactionToAccounts(store.accounts, oldTx, 1);
+  store.transactions.unshift(oldTx);
+  assert.equal(store.accounts.find((a) => a.id === 'res-gas').balance, 10000);
+  assert.equal(CardBilling.getCardSummary(store.accounts[1], store.transactions, '2027-01-09').closedTotalAmount, 5000);
+
+  // Edit amount 5000 -> 6500 while preserving fromAccountId === 'res-gas' & linkedBankAccountId === 'card-1'
+  const newTx = Object.assign({}, oldTx, { amount: 6500 });
+  store.accounts = StoreAPI.applyTransactionToAccounts(store.accounts, oldTx, -1);
+  store.accounts = StoreAPI.applyTransactionToAccounts(store.accounts, newTx, 1);
+  store.transactions = [newTx];
+  assert.equal(store.accounts.find((a) => a.id === 'res-gas').balance, 8500, 'Edited reserve tx adjusts reserve by exact delta');
+  assert.equal(store.accounts.find((a) => a.id === 'bank-1').balance, 200000, 'Bank remains untouched until card payment day');
+  assert.equal(CardBilling.getCardSummary(store.accounts[1], store.transactions, '2027-01-09').closedTotalAmount, 6500, 'Card closed bill reflects ¥6,500');
+
+  // 2) Negative card adjustment (-¥2,000) reduces closed bill to ¥4,500
+  const negAdj = {
+    id: 'tx-adj-1',
+    type: 'expense',
+    date: '2026-12-12',
+    amount: -2000,
+    fromAccountId: 'card-1',
+    category: 'カード残高調整',
+    description: 'カード使用額調整'
+  };
+  store.transactions.unshift(negAdj);
+  assert.equal(CardBilling.getCardSummary(store.accounts[1], store.transactions, '2027-01-09').closedTotalAmount, 4500, 'Negative card adjustment reduces closed bill');
+
+  // 3) Loan prepayment ¥100,000 then edited to ¥120,000 keeps loan balance and bank balance synced
+  store = Loans.upsertLoan(store, { id: 'loan-1', name: '住宅ローン', currentRemaining: 1000000, linkedRuleId: '' });
+  store = Loans.addPrepayment(
+    store,
+    { loanId: 'loan-1', date: '2026-12-13', amount: 100000, fromAccountId: 'bank-1', memo: 'ボーナス' },
+    StoreAPI.applyTransactionToAccounts
+  );
+  assert.equal(Loans.getLoanSummary(store).items[0].remaining, 900000);
+  assert.equal(store.accounts.find((a) => a.id === 'bank-1').balance, 100000);
+
+  const prepayTx = store.transactions.find((t) => t.loanPrepaymentId);
+  const editedPrepayTx = Object.assign({}, prepayTx, { amount: 120000 });
+  store.accounts = StoreAPI.applyTransactionToAccounts(store.accounts, prepayTx, -1);
+  store.accounts = StoreAPI.applyTransactionToAccounts(store.accounts, editedPrepayTx, 1);
+  store.transactions = store.transactions.map((t) => (t.id === prepayTx.id ? editedPrepayTx : t));
+  store.loans = store.loans.map((l) =>
+    l.id === 'loan-1'
+      ? Object.assign({}, l, {
+          prepayments: l.prepayments.map((p) => (p.id === prepayTx.loanPrepaymentId ? Object.assign({}, p, { amount: 120000 }) : p))
+        })
+      : l
+  );
+  assert.equal(Loans.getLoanSummary(store).items[0].remaining, 880000, 'Edited prepayment updates loan remaining');
+  assert.equal(store.accounts.find((a) => a.id === 'bank-1').balance, 80000, 'Edited prepayment updates bank balance');
+
+  console.log('PASS [12]: 監査リグレッション（積立カード払い編集・マイナスカード調整・繰り上げ返済編集）');
+}
+
 console.log('\nALL TESTS PASSED!');

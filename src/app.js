@@ -596,13 +596,20 @@
     const isFixed = StoreAPI.isFixedTransaction(tx);
     const fromAcc = getAccountById(tx.fromAccountId);
     const toAcc = getAccountById(tx.toAccountId);
+    const linkedAcc = tx.linkedBankAccountId ? getAccountById(tx.linkedBankAccountId) : null;
     const accLabel = isTrf
       ? (fromAcc ? fromAcc.name : '?') + ' → ' + (toAcc ? toAcc.name : '?')
       : isInc
         ? (toAcc ? toAcc.name : '')
-        : (fromAcc ? fromAcc.name : '');
-    const amtClass = isInc ? 'text-emerald' : isTrf ? 'text-sky' : '';
-    const prefix = isInc ? '+' : isTrf ? '' : '-';
+        : (fromAcc ? fromAcc.name : '') + (linkedAcc ? '（' + linkedAcc.icon + ' ' + linkedAcc.name + '）' : '');
+    const rawAmt = Number(tx.amount) || 0;
+    const isNegExpAdj = !isInc && !isTrf && rawAmt < 0;
+    const amtClass = (isInc || isNegExpAdj) ? 'text-emerald' : isTrf ? 'text-sky' : '';
+    const displayAmt = isInc
+      ? '+' + yen(Math.abs(rawAmt))
+      : isTrf
+        ? yen(Math.abs(rawAmt))
+        : (rawAmt < 0 ? '+' + yen(Math.abs(rawAmt)) : '-' + yen(rawAmt));
 
     return (
       '<button type="button" class="kf-row" data-action="open-tx-modal" data-txid="' + esc(tx.id) + '">' +
@@ -622,7 +629,7 @@
           '</div>' +
         '</div>' +
         '<div class="kf-row-right">' +
-          '<div class="kf-row-amount num ' + amtClass + '">' + prefix + yen(tx.amount) + '</div>' +
+          '<div class="kf-row-amount num ' + amtClass + '">' + displayAmt + '</div>' +
         '</div>' +
       '</button>'
     );
@@ -644,7 +651,8 @@
         if (state.ledgerFilter === 'transfer') return t.type === 'transfer';
         if (state.ledgerFilter === 'card') {
           const acc = getAccountById(t.fromAccountId);
-          return acc && acc.type === 'credit_card';
+          const linked = t.linkedBankAccountId ? getAccountById(t.linkedBankAccountId) : null;
+          return (acc && acc.type === 'credit_card') || (linked && linked.type === 'credit_card');
         }
         return true;
       })
@@ -2093,24 +2101,51 @@
             '<input type="text" name="description" class="kf-input" value="' + esc(tx.description || '') + '"/>' +
           '</div>' +
           (tx.type !== 'transfer'
-            ? '<div class="kf-field">' +
-                '<label>カテゴリ</label>' +
-                '<select name="category" class="kf-select">' +
-                  cats.map(function (c) {
-                    return '<option value="' + esc(c.name) + '" ' + (c.name === tx.category ? 'selected' : '') + '>' + esc(c.icon + ' ' + c.name) + '</option>';
-                  }).join('') +
-                '</select>' +
-              '</div>'
+            ? (function () {
+                const hasCurCat = cats.some(function (c) { return c.name === tx.category; });
+                return (
+                  '<div class="kf-field">' +
+                    '<label>カテゴリ</label>' +
+                    '<select name="category" class="kf-select">' +
+                      (!hasCurCat && tx.category
+                        ? '<option value="' + esc(tx.category) + '" selected>' + esc(getCategoryIcon(tx.category) + ' ' + tx.category) + '</option>'
+                        : '') +
+                      cats.map(function (c) {
+                        return '<option value="' + esc(c.name) + '" ' + (c.name === tx.category ? 'selected' : '') + '>' + esc(c.icon + ' ' + c.name) + '</option>';
+                      }).join('') +
+                    '</select>' +
+                  '</div>'
+                );
+              })()
             : '') +
           (tx.type === 'expense'
-            ? '<div class="kf-field">' +
-                '<label>支払元</label>' +
-                '<select name="fromAccountId" class="kf-select">' +
-                  accs.filter(function (a) { return a.type !== 'reserve'; }).map(function (a) {
-                    return '<option value="' + esc(a.id) + '" ' + (a.id === tx.fromAccountId ? 'selected' : '') + '>' + esc(a.icon + ' ' + a.name) + '</option>';
-                  }).join('') +
-                '</select>' +
-              '</div>'
+            ? (function () {
+                const curFrom = getAccountById(tx.fromAccountId);
+                const isFromReserve = curFrom && curFrom.type === 'reserve';
+                const linkedAcc = tx.linkedBankAccountId ? getAccountById(tx.linkedBankAccountId) : null;
+                if (isFromReserve) {
+                  return (
+                    '<div class="kf-field">' +
+                      '<label>支払元（積立口座連動）</label>' +
+                      '<input type="hidden" name="fromAccountId" value="' + esc(tx.fromAccountId) + '"/>' +
+                      '<div class="kf-input" style="background:var(--surface-soft);color:var(--text-sub);min-height:auto;font-size:13px;">' +
+                        esc(curFrom.icon + ' ' + curFrom.name) +
+                        (linkedAcc ? ' ＋ ' + esc(linkedAcc.icon + ' ' + linkedAcc.name) : '') +
+                      '</div>' +
+                    '</div>'
+                  );
+                }
+                return (
+                  '<div class="kf-field">' +
+                    '<label>支払元</label>' +
+                    '<select name="fromAccountId" class="kf-select">' +
+                      accs.filter(function (a) { return a.type !== 'reserve'; }).map(function (a) {
+                        return '<option value="' + esc(a.id) + '" ' + (a.id === tx.fromAccountId ? 'selected' : '') + '>' + esc(a.icon + ' ' + a.name) + '</option>';
+                      }).join('') +
+                    '</select>' +
+                  '</div>'
+                );
+              })()
             : '') +
           '<div class="kf-flex-gap kf-mt-12">' +
             '<button type="submit" class="kf-btn kf-btn-primary" style="flex:1;">変更を保存</button>' +
@@ -2746,11 +2781,30 @@
       const id = btn.getAttribute('data-id');
       const acc = getAccountById(id);
       if (!acc || !window.confirm('「' + acc.name + '」を削除しますか？')) return;
-      const next = Object.assign({}, state.store, {
-        accounts: state.store.accounts.filter(function (a) { return a.id !== id; })
+      const remaining = state.store.accounts.filter(function (a) { return a.id !== id; });
+      const fallbackBank = remaining.find(function (a) { return a.type === 'bank'; });
+      const fallbackBankId = fallbackBank ? fallbackBank.id : '';
+      // Clean up dangling references on cards, reserves, e-money, and recurring rules
+      const cleanedAccounts = remaining.map(function (a) {
+        let nextAcc = a;
+        if (nextAcc.linkedBankAccountId === id) {
+          nextAcc = Object.assign({}, nextAcc, { linkedBankAccountId: a.type === 'credit_card' ? fallbackBankId : '' });
+        }
+        if (nextAcc.chargeSourceAccountId === id) {
+          nextAcc = Object.assign({}, nextAcc, { chargeSourceAccountId: '' });
+        }
+        return nextAcc;
+      });
+      const cleanedRules = (state.store.recurringRules || []).map(function (r) {
+        if (r.fromAccountId === id) return Object.assign({}, r, { fromAccountId: fallbackBankId });
+        if (r.toReserveAccountId === id) return Object.assign({}, r, { toReserveAccountId: undefined });
+        return r;
       });
       state.modal = null;
-      commitStore(next, '「' + acc.name + '」を削除しました');
+      commitStore(
+        Object.assign({}, state.store, { accounts: cleanedAccounts, recurringRules: cleanedRules }),
+        '「' + acc.name + '」を削除しました'
+      );
     } else if (action === 'delete-friday-snap') {
       const id = btn.getAttribute('data-id');
       if (!window.confirm('この金曜記録を削除しますか？')) return;
@@ -3276,9 +3330,11 @@
       const id = String(fd.get('id') || '');
       const oldTx = (state.store.transactions || []).find(function (t) { return t.id === id; });
       if (!oldTx) return;
+      const parsedAmt = Math.round(Number(fd.get('amount')) || 0);
+      const safeAmt = oldTx.amount < 0 ? parsedAmt : Math.max(0, parsedAmt);
       const newTx = Object.assign({}, oldTx, {
         date: String(fd.get('date') || oldTx.date),
-        amount: Math.max(0, Math.round(Number(fd.get('amount')) || 0)),
+        amount: safeAmt,
         description: String(fd.get('description') || '').trim(),
         category: fd.get('category') ? String(fd.get('category')) : oldTx.category,
         fromAccountId: fd.get('fromAccountId') ? String(fd.get('fromAccountId')) : oldTx.fromAccountId
@@ -3286,7 +3342,22 @@
       let accs = StoreAPI.applyTransactionToAccounts(state.store.accounts, oldTx, -1);
       accs = StoreAPI.applyTransactionToAccounts(accs, newTx, 1);
       const txs = state.store.transactions.map(function (t) { return t.id === id ? newTx : t; });
-      const res = CardBilling.processCardWithdrawals(Object.assign({}, state.store, { accounts: accs, transactions: txs }), CardBilling.todayYMD());
+      // Sync loan prepayment amount if editing a loan prepayment tx
+      let loans = state.store.loans;
+      if (oldTx.loanId && oldTx.loanPrepaymentId && Array.isArray(loans)) {
+        loans = loans.map(function (l) {
+          if (l.id !== oldTx.loanId) return l;
+          return Object.assign({}, l, {
+            prepayments: (l.prepayments || []).map(function (p) {
+              return p.id === oldTx.loanPrepaymentId ? Object.assign({}, p, { amount: Math.max(0, safeAmt), date: newTx.date }) : p;
+            })
+          });
+        });
+      }
+      const res = CardBilling.processCardWithdrawals(
+        Object.assign({}, state.store, { accounts: accs, transactions: txs, loans: loans }),
+        CardBilling.todayYMD()
+      );
       state.modal = null;
       commitStore(res.store, '明細を更新しました');
     }
@@ -3325,7 +3396,14 @@
             return t;
           })
         : state.store.transactions;
-      let nextStore = Object.assign({}, state.store, { recurringRules: nextRules, transactions: nextTxs });
+      let nextAccounts = state.store.accounts;
+      const srcAcc = getAccountById(ruleObj.fromAccountId);
+      if (ruleObj.toReserveAccountId && !StoreAPI.isExternalInvestmentReserve(ruleObj.toReserveAccountId) && srcAcc && srcAcc.type === 'bank') {
+        nextAccounts = state.store.accounts.map(function (a) {
+          return a.id === ruleObj.toReserveAccountId ? Object.assign({}, a, { linkedBankAccountId: ruleObj.fromAccountId }) : a;
+        });
+      }
+      let nextStore = Object.assign({}, state.store, { accounts: nextAccounts, recurringRules: nextRules, transactions: nextTxs });
       nextStore = CardBilling.processCardWithdrawals(nextStore, CardBilling.todayYMD()).store;
       state.modal = { type: 'fixed-list' };
       commitStore(nextStore, '固定費を保存しました');

@@ -1075,6 +1075,7 @@ details.kf-details[open] summary::after {
   left: 50%;
   transform: translateX(-50%);
   z-index: 90;
+  pointer-events: none;
   max-width: calc(100vw - 28px);
   background: var(--navy);
   color: #FFFFFF;
