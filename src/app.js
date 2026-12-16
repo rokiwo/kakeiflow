@@ -787,8 +787,10 @@
                         (isSelectedReserve
                           ? '<div class="kf-row-sub kf-mt-8" style="white-space:normal;">' +
                               (linkedBank
-                                ? '🔗 <strong>' + esc(selectedFrom.name) + '</strong> と連動口座（<strong>' + esc(linkedBank.name) + '</strong>）の両方から差し引かれます'
-                                : '※ ' + esc(selectedFrom.name) + ' の残高のみ差し引かれます（銀行連動なし）') +
+                                ? (linkedBank.type === 'credit_card'
+                                    ? '🔗 <strong>' + esc(selectedFrom.name) + '</strong> から減り、<strong>💳 ' + esc(linkedBank.name) + '</strong> の利用額に加算されます（銀行からはカード引落日に1回だけ引落）'
+                                    : '🔗 <strong>' + esc(selectedFrom.name) + '</strong> と連動銀行（<strong>🏦 ' + esc(linkedBank.name) + '</strong>）の両方から差し引かれます')
+                                : '※ ' + esc(selectedFrom.name) + ' の残高のみ差し引かれます（連動なし）') +
                             '</div>'
                           : '') +
                       '</details>'
@@ -1293,10 +1295,14 @@
           (reserves.length === 0
             ? '<div class="kf-empty">積立口座がありません</div>'
             : reserves.map(function (r) {
-                const linkedBank = r.linkedBankAccountId ? getAccountById(r.linkedBankAccountId) : null;
+                const linkedAcc = r.linkedBankAccountId ? getAccountById(r.linkedBankAccountId) : null;
                 const linkLabel = r.deductBankOnDeposit
                   ? '毎月銀行から別引落'
-                  : (linkedBank ? '🏦 ' + linkedBank.name + '内（使用時連動）' : '別管理（銀行連動なし）');
+                  : (linkedAcc
+                      ? (linkedAcc.type === 'credit_card'
+                          ? '💳 ' + linkedAcc.name + '払い連動'
+                          : '🏦 ' + linkedAcc.name + '連動')
+                      : '連動なし（別管理）');
                 return (
                   '<div class="kf-row" style="cursor:default;">' +
                     '<button type="button" class="kf-row-left" style="border:none;background:transparent;padding:0;text-align:left;cursor:pointer;" data-action="open-account-modal" data-accid="' + esc(r.id) + '">' +
@@ -1453,6 +1459,7 @@
           ? ['旅行積立', '家電積立', '特別費積立', '教育資金']
           : ['現金', 'PayPay', '楽天ペイ', 'Suica'];
       const banks = (state.store.accounts || []).filter(function (a) { return a.type === 'bank'; });
+      const cards = (state.store.accounts || []).filter(function (a) { return a.type === 'credit_card'; });
       const curLinkedBank = existing ? (existing.linkedBankAccountId || '') : (banks[0] ? banks[0].id : '');
       const curDeductOnDeposit = existing ? Boolean(existing.deductBankOnDeposit) : false;
 
@@ -1477,18 +1484,33 @@
           '</div>' +
           (accType === 'reserve'
             ? '<div class="kf-field">' +
-                '<label>入っている銀行口座（積立から使うときに同時引落）</label>' +
+                '<label>使うときの支払先（銀行 or クレジットカード）</label>' +
                 '<select name="linkedBankAccountId" class="kf-select">' +
-                  '<option value="">連動なし（別通帳・現金などで別管理）</option>' +
-                  banks.map(function (b) {
-                    return '<option value="' + esc(b.id) + '" ' + (curLinkedBank === b.id ? 'selected' : '') + '>🏦 ' + esc(b.name) + '</option>';
-                  }).join('') +
+                  '<optgroup label="🏦 銀行口座から直接引き落とす">' +
+                    banks.map(function (b) {
+                      return '<option value="' + esc(b.id) + '" ' + (curLinkedBank === b.id ? 'selected' : '') + '>🏦 ' + esc(b.name) + '</option>';
+                    }).join('') +
+                  '</optgroup>' +
+                  (cards.length > 0
+                    ? '<optgroup label="💳 クレジットカード払いにする（ガソリン等）">' +
+                        cards.map(function (c) {
+                          return '<option value="' + esc(c.id) + '" ' + (curLinkedBank === c.id ? 'selected' : '') + '>💳 ' + esc(c.name) + '（カード引落日に銀行から1回引落）</option>';
+                        }).join('') +
+                      '</optgroup>'
+                    : '') +
+                  '<option value="" ' + (!curLinkedBank ? 'selected' : '') + '>連動なし（現金・別通帳で管理）</option>' +
                 '</select>' +
               '</div>' +
-              '<label style="display:flex;align-items:flex-start;gap:8px;font-size:12px;font-weight:700;color:var(--text-sub);margin-bottom:12px;line-height:1.45;">' +
-                '<input type="checkbox" name="deductBankOnDeposit" style="margin-top:3px;" ' + (curDeductOnDeposit ? 'checked' : '') + '/>' +
-                '<span>毎月の固定費積立時に銀行口座から差し引く（通常はOFF：口座内で袋分け積立し、取り崩した時に連動銀行から引きます）</span>' +
-              '</label>'
+              '<div class="kf-row-sub" style="margin-bottom:10px;white-space:normal;line-height:1.45;">' +
+                '💡 <strong>銀行</strong>を選ぶと使用時に銀行から即引落。<strong>クレカ</strong>を選ぶと使用時にカード利用額へ加算され、カード引落日に銀行から1回だけ落ちます。' +
+              '</div>' +
+              '<details class="kf-details" style="margin-bottom:12px;">' +
+                '<summary>詳細設定（通常は変更不要）</summary>' +
+                '<label style="display:flex;align-items:flex-start;gap:8px;font-size:12px;font-weight:700;color:var(--text-sub);margin-top:8px;line-height:1.45;">' +
+                  '<input type="checkbox" name="deductBankOnDeposit" style="margin-top:3px;" ' + (curDeductOnDeposit ? 'checked' : '') + '/>' +
+                  '<span>毎月の積立時点で銀行から差し引く（別通帳へ実際に移す場合のみON）</span>' +
+                '</label>' +
+              '</details>'
             : '') +
           '<div class="kf-flex-gap kf-mt-12">' +
             '<button type="submit" class="kf-btn kf-btn-primary" style="flex:1;">保存する</button>' +
@@ -1503,9 +1525,10 @@
       const reserve = m.data && m.data.accId ? getAccountById(m.data.accId) : null;
       if (!reserve) return '';
       const banks = (state.store.accounts || []).filter(function (a) { return a.type === 'bank'; });
+      const cards = (state.store.accounts || []).filter(function (a) { return a.type === 'credit_card'; });
       const cats = (state.store.categoryGroups || []).filter(function (c) { return c.type !== 'income'; });
       const defCat = reserve.defaultCategory || (cats[0] ? cats[0].name : 'その他');
-      const defBank = reserve.linkedBankAccountId || '';
+      const defTarget = reserve.linkedBankAccountId || '';
       title = '💸 ' + reserve.name + ' から使う';
       content =
         '<form id="kf-modal-reserve-spend-form">' +
@@ -1513,15 +1536,24 @@
           '<div class="kf-row-sub" style="margin-bottom:10px;white-space:normal;">現在の積立残高：<strong class="num" style="color:var(--navy);">' + yen(reserve.balance) + '</strong></div>' +
           '<div class="kf-field">' +
             '<label>使う金額（円）</label>' +
-            '<input type="number" inputmode="numeric" name="amount" class="kf-input num" min="1" required placeholder="例: 15000"/>' +
+            '<input type="number" inputmode="numeric" name="amount" class="kf-input num" min="1" required placeholder="例: 8000"/>' +
           '</div>' +
           '<div class="kf-field">' +
-            '<label>連動して引き落とす銀行口座</label>' +
+            '<label>支払方法（連動先）</label>' +
             '<select name="linkedBankAccountId" class="kf-select">' +
-              '<option value="">銀行からは引かない（積立残高のみ減算）</option>' +
-              banks.map(function (b) {
-                return '<option value="' + esc(b.id) + '" ' + (defBank === b.id ? 'selected' : '') + '>🏦 ' + esc(b.name) + '（残高 ' + yen(b.balance) + '）</option>';
-              }).join('') +
+              '<optgroup label="🏦 銀行から直接引き落とす">' +
+                banks.map(function (b) {
+                  return '<option value="' + esc(b.id) + '" ' + (defTarget === b.id ? 'selected' : '') + '>🏦 ' + esc(b.name) + '（残高 ' + yen(b.balance) + '）</option>';
+                }).join('') +
+              '</optgroup>' +
+              (cards.length > 0
+                ? '<optgroup label="💳 クレジットカードで払う">' +
+                    cards.map(function (c) {
+                      return '<option value="' + esc(c.id) + '" ' + (defTarget === c.id ? 'selected' : '') + '>💳 ' + esc(c.name) + '（カード請求に加算）</option>';
+                    }).join('') +
+                  '</optgroup>'
+                : '') +
+              '<option value="" ' + (!defTarget ? 'selected' : '') + '>連動なし（積立残高だけ減らす）</option>' +
             '</select>' +
           '</div>' +
           '<div class="kf-grid-2">' +
@@ -1542,7 +1574,7 @@
             '<label>メモ（任意）</label>' +
             '<input type="text" name="description" class="kf-input" placeholder="例: ' + esc(reserve.name + 'より支払') + '"/>' +
           '</div>' +
-          '<button type="submit" class="kf-btn kf-btn-primary kf-btn-block kf-mt-12">積立＆連動口座から差し引く</button>' +
+          '<button type="submit" class="kf-btn kf-btn-primary kf-btn-block kf-mt-12">この内容で記録する</button>' +
         '</form>';
     }
 
@@ -2720,12 +2752,16 @@
       };
       const nextAccounts = StoreAPI.applyTransactionToAccounts(state.store.accounts, tx, 1);
       const nextTxs = [tx].concat(state.store.transactions || []);
+      let nextStore = Object.assign({}, state.store, { accounts: nextAccounts, transactions: nextTxs });
+      nextStore = CardBilling.processCardWithdrawals(nextStore, CardBilling.todayYMD()).store;
       const lb = linkedBankAccountId ? getAccountById(linkedBankAccountId) : null;
+      const toastMsg = lb
+        ? (lb.type === 'credit_card'
+            ? '💳 ' + reserve.name + ' から ' + yen(amt) + ' を減算し、' + lb.name + ' の利用額に加算しました'
+            : '💸 ' + reserve.name + '＆' + lb.name + ' から ' + yen(amt) + ' を差し引きました')
+        : '💸 ' + reserve.name + ' から ' + yen(amt) + ' を差し引きました';
       state.modal = null;
-      commitStore(
-        Object.assign({}, state.store, { accounts: nextAccounts, transactions: nextTxs }),
-        '💸 ' + reserve.name + (lb ? '＆' + lb.name : '') + ' から ' + yen(amt) + ' を差し引きました'
-      );
+      commitStore(nextStore, toastMsg);
     }
 
     else if (formId === 'kf-modal-loan-form') {

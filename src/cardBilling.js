@@ -106,7 +106,7 @@
     return (transactions || []).filter(function (tx) {
       return (
         tx &&
-        tx.fromAccountId === cardId &&
+        (tx.fromAccountId === cardId || tx.linkedBankAccountId === cardId) &&
         tx.type === 'expense' &&
         !tx.settledCycleKey &&
         Number(tx.amount) !== 0

@@ -434,4 +434,81 @@ function createMockStorage(initial = {}) {
   console.log('PASS [9]: カード引き落とし前金額の増減編集＆正確な引落反映');
 }
 
+// =========================================================================
+// 10. Reserve Spent via Credit Card (Reserve -, Card +, Bank 0 until Payment Day!)
+// =========================================================================
+{
+  let store = {
+    accounts: [
+      { id: 'bank-minato', name: 'みなと銀行', type: 'bank', balance: 300000 },
+      {
+        id: 'card-rakuten',
+        name: '楽天カード',
+        type: 'credit_card',
+        balance: 0,
+        linkedBankAccountId: 'bank-minato',
+        closingDay: 15,
+        paymentMonthOffset: 1,
+        paymentDay: 10,
+        settledCycles: []
+      },
+      {
+        id: 'res-gas',
+        name: 'ガソリン積立',
+        type: 'reserve',
+        balance: 20000,
+        linkedBankAccountId: 'card-rakuten',
+        deductBankOnDeposit: false
+      }
+    ],
+    transactions: [],
+    cardSettlements: []
+  };
+
+  // Spend ¥8,000 BEFORE closing day (12/10) from ガソリン積立 via 楽天カード
+  const gasTx1 = {
+    id: 'tx-gas-1',
+    type: 'expense',
+    date: '2026-12-10',
+    amount: 8000,
+    fromAccountId: 'res-gas',
+    linkedBankAccountId: 'card-rakuten',
+    category: '自動車',
+    description: 'ガソリン'
+  };
+  store.accounts = StoreAPI.applyTransactionToAccounts(store.accounts, gasTx1, 1);
+  store.transactions.unshift(gasTx1);
+
+  // Spend ¥3,000 AFTER closing day (12/20) from ガソリン積立 via 楽天カード
+  const gasTx2 = {
+    id: 'tx-gas-2',
+    type: 'expense',
+    date: '2026-12-20',
+    amount: 3000,
+    fromAccountId: 'res-gas',
+    linkedBankAccountId: 'card-rakuten',
+    category: '自動車',
+    description: 'ガソリン2'
+  };
+  store.accounts = StoreAPI.applyTransactionToAccounts(store.accounts, gasTx2, 1);
+  store.transactions.unshift(gasTx2);
+
+  // Right after spending (before payment day):
+  assert.equal(store.accounts.find((a) => a.id === 'res-gas').balance, 9000, 'Reserve reduced by 8,000 + 3,000 -> 9,000');
+  assert.equal(store.accounts.find((a) => a.id === 'bank-minato').balance, 300000, 'Bank NOT deducted yet before card payment day!');
+
+  const cardBefore = CardBilling.getCardSummary(store.accounts[1], store.transactions, '2027-01-09');
+  assert.equal(cardBefore.closedTotalAmount, 8000, 'Closed card bill includes ¥8,000 gas');
+  assert.equal(cardBefore.postClosingAmount, 3000, 'Post-closing card bill includes ¥3,000 gas');
+
+  // On payment day (2027-01-10):
+  const settled = CardBilling.processCardWithdrawals(store, '2027-01-10');
+  assert.equal(settled.settlements.length, 1);
+  assert.equal(settled.settlements[0].amount, 8000);
+  assert.equal(settled.store.accounts.find((a) => a.id === 'bank-minato').balance, 292000, 'Bank deducted EXACTLY ONCE (¥8,000) on payment day');
+  assert.equal(settled.store.accounts.find((a) => a.id === 'card-rakuten').balance, 3000, 'Post-closing ¥3,000 remains intact');
+  assert.equal(settled.store.accounts.find((a) => a.id === 'res-gas').balance, 9000, 'Reserve stays 9,000');
+  console.log('PASS [10]: 積立からクレカ払い（使用時:積立-＆クレカ+＆銀行±0 → 引落日:銀行から1回だけ-＆締め後維持）');
+}
+
 console.log('\nALL TESTS PASSED!');
