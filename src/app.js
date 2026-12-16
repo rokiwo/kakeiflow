@@ -30,10 +30,134 @@
       description: ''
     },
     modal: null, // { type: string, data?: any }
+    showExitConfirm: false,
     toast: null
   };
 
   let toastTimer = null;
+
+  // ---------- Android / Browser Back Button Navigation (Chromium-Compliant) ----------
+  // Every navigation click pushes a real user-activated history entry with #/ hash,
+  // and NEVER calls pushState inside popstate (which Chromium's History Manipulation
+  // Intervention would skip).
+  let navSeq = 0;
+
+  function makeNavSnapshot() {
+    return {
+      activeTab: state.activeTab,
+      accountsSubTab: state.accountsSubTab,
+      modal: state.modal ? JSON.parse(JSON.stringify(state.modal)) : null
+    };
+  }
+
+  function navSnapshotKey(s) {
+    if (!s) return '';
+    return s.activeTab + '|' + s.accountsSubTab + '|' + (s.modal ? JSON.stringify(s.modal) : '');
+  }
+
+  function navRouteHash(s) {
+    if (!s) return '#/home';
+    if (s.modal && s.modal.type) return '#/modal/' + s.modal.type;
+    if (s.activeTab === 'accounts') return '#/accounts/' + s.accountsSubTab;
+    return '#/' + s.activeTab;
+  }
+
+  function initHistoryGuard() {
+    if (typeof window === 'undefined' || !window.history || !window.history.replaceState) return;
+    try {
+      window.history.replaceState({ kfGuard: true, kfSeq: 0 }, '', '#/guard');
+    } catch (e) {}
+  }
+
+  /**
+   * Called inside a real user gesture (pointerdown/click) to ensure the initial
+   * Home screen sits above kfGuard with real user activation.
+   */
+  function armHomeHistoryEntry() {
+    if (state.showExitConfirm) return;
+    if (typeof window === 'undefined' || !window.history || !window.history.pushState) return;
+    try {
+      if (!window.history.state || window.history.state.kfGuard) {
+        const homeSnap = { activeTab: 'home', accountsSubTab: 'banks', modal: null };
+        navSeq++;
+        window.history.pushState({ kfApp: true, kfSeq: navSeq, snap: homeSnap }, '', '#/home');
+      }
+    } catch (e) {}
+  }
+
+  /**
+   * Push a new user-initiated screen/modal onto browser history.
+   */
+  function pushNavState() {
+    if (typeof window === 'undefined' || !window.history || !window.history.pushState) return;
+    try {
+      armHomeHistoryEntry();
+      const snap = makeNavSnapshot();
+      const curState = window.history.state;
+      if (curState && curState.kfApp && navSnapshotKey(curState.snap) === navSnapshotKey(snap)) {
+        return;
+      }
+      navSeq++;
+      window.history.pushState({ kfApp: true, kfSeq: navSeq, snap: snap }, '', navRouteHash(snap));
+    } catch (e) {}
+  }
+
+  /**
+   * Replace current history entry (used after saving a modal form without creating duplicate back steps).
+   */
+  function replaceNavState() {
+    if (typeof window === 'undefined' || !window.history || !window.history.replaceState) return;
+    try {
+      armHomeHistoryEntry();
+      const snap = makeNavSnapshot();
+      window.history.replaceState({ kfApp: true, kfSeq: navSeq, snap: snap }, '', navRouteHash(snap));
+    } catch (e) {}
+  }
+
+  /**
+   * Close modal cleanly: if current history entry is a modal entry, step back so browser
+   * history stays 1-to-1 with visible screens.
+   */
+  function closeModalCleanly() {
+    const curState = window.history && window.history.state;
+    if (curState && curState.kfApp && curState.snap && curState.snap.modal) {
+      window.history.back();
+      return;
+    }
+    state.modal = null;
+    render();
+  }
+
+  function handlePopState(ev) {
+    // 1. If GAS receipt modal is open, close it cleanly
+    const gasModal = document.getElementById('kf-gas-receipt-modal');
+    if (gasModal && gasModal.style.display && gasModal.style.display !== 'none') {
+      gasModal.style.display = 'none';
+      return;
+    }
+
+    const st = ev && ev.state;
+
+    // 2. Stepped back into a previous in-app screen/modal -> restore it!
+    if (st && st.kfApp && st.snap) {
+      state.showExitConfirm = false;
+      state.activeTab = st.snap.activeTab || 'home';
+      state.accountsSubTab = st.snap.accountsSubTab || 'banks';
+      state.modal = st.snap.modal ? JSON.parse(JSON.stringify(st.snap.modal)) : null;
+      render();
+      if (!state.modal) window.scrollTo(0, 0);
+      return;
+    }
+
+    // 3. Reached the bottom guard from the initial Home screen -> show confirmation dialog!
+    if (st && st.kfGuard) {
+      state.activeTab = 'home';
+      state.modal = null;
+      state.showExitConfirm = true;
+      render();
+      return;
+    }
+  }
 
   // ---------- Helpers ----------
 
@@ -102,6 +226,7 @@
   function commitStore(nextStore, toastMsg) {
     state.store = nextStore;
     StoreAPI.saveStore(state.store);
+    replaceNavState();
     render();
     if (toastMsg) showToast(toastMsg);
   }
@@ -109,6 +234,7 @@
   function commitSettings(nextSettings, toastMsg) {
     state.settings = nextSettings;
     StoreAPI.saveSettings(state.settings);
+    replaceNavState();
     render();
     if (toastMsg) showToast(toastMsg);
   }
@@ -1613,6 +1739,27 @@
     );
   }
 
+  function renderExitConfirmModal() {
+    if (!state.showExitConfirm) return '';
+    return (
+      '<div class="kf-modal-backdrop" id="kf-exit-backdrop">' +
+        '<div class="kf-modal" role="dialog" aria-modal="true" style="max-width:400px;">' +
+          '<div class="kf-modal-head">' +
+            '<div class="kf-modal-title">🏠 戻りますか？</div>' +
+            '<button type="button" class="kf-modal-close" data-action="cancel-exit" aria-label="閉じる">✕</button>' +
+          '</div>' +
+          '<div style="font-size:13.5px;color:var(--text-sub);margin-bottom:16px;line-height:1.6;">' +
+            '最初のホーム画面です。前のページ（またはスマホのホーム画面）に戻りますか？' +
+          '</div>' +
+          '<div class="kf-grid-2">' +
+            '<button type="button" class="kf-btn kf-btn-soft" data-action="cancel-exit">いいえ（続ける）</button>' +
+            '<button type="button" class="kf-btn kf-btn-primary" data-action="confirm-exit">はい（戻る）</button>' +
+          '</div>' +
+        '</div>' +
+      '</div>'
+    );
+  }
+
   // ---------- Main Render ----------
 
   function render() {
@@ -1632,6 +1779,7 @@
         '<main class="kf-main">' + mainHtml + '</main>' +
         renderNav() +
         renderModal() +
+        renderExitConfirmModal() +
       '</div>';
 
     bindDynamicInputs();
@@ -1687,30 +1835,52 @@
   // ---------- Event Delegation ----------
 
   function handleClick(e) {
-    // Backdrop click closes modal
-    if (e.target && e.target.id === 'kf-modal-backdrop') {
-      state.modal = null;
+    // Exit confirm backdrop click cancels exit (re-arms Home entry with real user gesture)
+    if (e.target && e.target.id === 'kf-exit-backdrop') {
+      state.showExitConfirm = false;
+      armHomeHistoryEntry();
       render();
       return;
     }
 
+    // Backdrop click closes modal
+    if (e.target && e.target.id === 'kf-modal-backdrop') {
+      closeModalCleanly();
+      return;
+    }
+
     const btn = e.target.closest('[data-action]');
-    if (!btn) return;
+    if (!btn) {
+      armHomeHistoryEntry();
+      return;
+    }
     const action = btn.getAttribute('data-action');
 
-    if (action === 'go-tab') {
+    if (action === 'cancel-exit') {
+      state.showExitConfirm = false;
+      armHomeHistoryEntry();
+      render();
+    } else if (action === 'confirm-exit') {
+      state.showExitConfirm = false;
+      window.removeEventListener('popstate', handlePopState);
+      render();
+      window.history.back();
+    } else if (action === 'go-tab') {
       state.activeTab = btn.getAttribute('data-tab');
       state.modal = null;
+      pushNavState();
       render();
       window.scrollTo(0, 0);
     } else if (action === 'go-accounts') {
       state.activeTab = 'accounts';
       state.accountsSubTab = btn.getAttribute('data-sub') || 'banks';
       state.modal = null;
+      pushNavState();
       render();
       window.scrollTo(0, 0);
     } else if (action === 'set-accounts-sub') {
       state.accountsSubTab = btn.getAttribute('data-sub');
+      pushNavState();
       render();
     } else if (action === 'shift-month') {
       state.selectedMonth = shiftMonth(state.selectedMonth, Number(btn.getAttribute('data-delta')));
@@ -1746,10 +1916,10 @@
       state.inputForm.amount = '';
       render();
     } else if (action === 'close-modal') {
-      state.modal = null;
-      render();
+      closeModalCleanly();
     } else if (action === 'open-modal') {
       state.modal = { type: btn.getAttribute('data-modal') };
+      pushNavState();
       render();
     } else if (action === 'open-account-modal') {
       state.modal = {
@@ -1759,18 +1929,21 @@
           accType: btn.getAttribute('data-acctype') || 'bank'
         }
       };
+      pushNavState();
       render();
     } else if (action === 'open-card-modal') {
       state.modal = {
         type: 'card',
         data: { id: btn.getAttribute('data-cardid') || '' }
       };
+      pushNavState();
       render();
     } else if (action === 'open-friday-modal') {
       state.modal = {
         type: 'friday-snapshot',
         data: { snapId: btn.getAttribute('data-snapid') || '' }
       };
+      pushNavState();
       render();
     } else if (action === 'open-inv-account-modal') {
       state.modal = {
@@ -1780,18 +1953,27 @@
           group: btn.getAttribute('data-group') || 'nisa'
         }
       };
+      pushNavState();
       render();
     } else if (action === 'open-tx-modal') {
       state.modal = { type: 'tx-edit', data: { txId: btn.getAttribute('data-txid') } };
+      pushNavState();
       render();
     } else if (action === 'open-fixed-edit') {
       state.modal = { type: 'fixed-edit', data: { ruleId: btn.getAttribute('data-ruleid') || '' } };
+      pushNavState();
       render();
     } else if (action === 'open-ai-input') {
       state.modal = { type: 'ai-input' };
+      pushNavState();
       render();
     } else if (action === 'open-gas-modal') {
       if (typeof window.openKakeiGasSyncModal === 'function') {
+        armHomeHistoryEntry();
+        try {
+          navSeq++;
+          window.history.pushState({ kfApp: true, kfSeq: navSeq, snap: makeNavSnapshot(), gasModal: true }, '', '#/gas');
+        } catch (err) {}
         window.openKakeiGasSyncModal();
       } else {
         showToast('レシート自動反映モジュールを読み込み中です');
@@ -2327,8 +2509,11 @@
     state.inputForm.fromAccountId = getDefaultFromAccountId();
     state.inputForm.toAccountId = getDefaultBankId();
 
+    document.addEventListener('pointerdown', armHomeHistoryEntry, { passive: true });
     document.addEventListener('click', handleClick);
     document.addEventListener('submit', handleSubmit);
+    window.addEventListener('popstate', handlePopState);
+    initHistoryGuard();
 
     // Listen for updates from receipt-gas-sync.js
     window.addEventListener('kakeiflow:store-updated', function () {
