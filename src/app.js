@@ -261,6 +261,7 @@
   }
 
   function getCategoryIcon(catName) {
+    if (catName === '残高調整') return '⚖️';
     const found = (state.store.categoryGroups || []).find(function (c) { return c.name === catName; });
     return found ? found.icon : '📝';
   }
@@ -310,6 +311,7 @@
     const byCategory = {};
 
     txs.forEach(function (t) {
+      if (t.excludeFromBudget) return;
       const amt = Number(t.amount) || 0;
       if (t.type === 'income') {
         income += amt;
@@ -623,6 +625,7 @@
               (tx.settledCycleKey ? ' <span class="kf-badge kf-badge-emerald" style="font-size:9.5px;">引落済</span>' : '') +
             '</div>' +
             '<div class="kf-row-sub">' +
+              (tx.excludeFromBudget ? '<span class="kf-badge kf-badge-slate" style="font-size:9.5px;margin-right:4px;">家計簿外</span>' : '') +
               esc(fmtDateShort(tx.date)) +
               (tx.category ? '・' + esc(tx.category) : '') +
               (accLabel ? '・' + esc(accLabel) : '') +
@@ -667,8 +670,8 @@
       })
       .sort(function (a, b) { return a.date < b.date ? 1 : a.date > b.date ? -1 : 0; });
 
-    const sumExp = filtered.filter(function (t) { return t.type === 'expense'; }).reduce(function (s, t) { return s + (Number(t.amount) || 0); }, 0);
-    const sumInc = filtered.filter(function (t) { return t.type === 'income'; }).reduce(function (s, t) { return s + (Number(t.amount) || 0); }, 0);
+    const sumExp = filtered.filter(function (t) { return t.type === 'expense' && !t.excludeFromBudget; }).reduce(function (s, t) { return s + (Number(t.amount) || 0); }, 0);
+    const sumInc = filtered.filter(function (t) { return t.type === 'income' && !t.excludeFromBudget; }).reduce(function (s, t) { return s + (Number(t.amount) || 0); }, 0);
 
     const chips = [
       { key: 'all', label: 'すべて' },
@@ -1571,8 +1574,43 @@
           '</div>' +
           '<div class="kf-field">' +
             '<label>現在残高（円）</label>' +
-            '<input type="number" inputmode="numeric" name="balance" class="kf-input num" required value="' + esc(existing ? existing.balance : 0) + '"/>' +
+            '<input type="number" inputmode="numeric" id="kf-acc-balance" name="balance" data-old-balance="' + esc(existing ? existing.balance : 0) + '" class="kf-input num" required value="' + esc(existing ? existing.balance : 0) + '"/>' +
           '</div>' +
+          (existing
+            ? '<div style="background:var(--surface-soft);border:1px solid var(--border);border-radius:12px;padding:10px 12px;margin-bottom:12px;">' +
+                '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:4px 8px;margin-bottom:8px;">' +
+                  '<span style="font-size:12px;font-weight:900;color:var(--navy);">⚖️ 誤差を家計簿に反映する？</span>' +
+                  '<span id="kf-acc-diff-preview" class="kf-row-sub num" style="font-weight:800;flex-shrink:0;">誤差 ¥0</span>' +
+                '</div>' +
+                '<input type="hidden" name="reflectInBudget" id="kf-acc-reflect-val" value="0"/>' +
+                '<div class="kf-segment" id="kf-acc-reflect-seg" style="margin-bottom:6px;">' +
+                  '<button type="button" class="active" data-action="set-acc-reflect" data-val="0">🔧 残高だけ修正</button>' +
+                  '<button type="button" class="" data-action="set-acc-reflect" data-val="1">📒 家計簿に反映する</button>' +
+                '</div>' +
+                '<div id="kf-acc-reflect-hint" class="kf-row-sub" style="white-space:normal;line-height:1.4;">残高のみ書き換えます（明細・今月の収支・年間合計には反映しません）。</div>' +
+                '<div id="kf-acc-reflect-fields" style="display:none;margin-top:10px;padding-top:10px;border-top:1px solid var(--border);">' +
+                  '<div class="kf-grid-2">' +
+                    '<div class="kf-field" style="margin:0;">' +
+                      '<label>計上日</label>' +
+                      '<input type="date" name="adjustDate" class="kf-input" value="' + esc(CardBilling.todayYMD()) + '"/>' +
+                    '</div>' +
+                    '<div class="kf-field" style="margin:0;">' +
+                      '<label>カテゴリ</label>' +
+                      '<select name="adjustCategory" class="kf-select">' +
+                        '<option value="残高調整" selected>⚖️ 残高調整</option>' +
+                        expCats.map(function (c) {
+                          return '<option value="' + esc(c.name) + '">' + esc(c.icon + ' ' + c.name) + '</option>';
+                        }).join('') +
+                      '</select>' +
+                    '</div>' +
+                  '</div>' +
+                  '<div class="kf-field" style="margin:8px 0 0;">' +
+                    '<label>メモ（任意）</label>' +
+                    '<input type="text" name="adjustMemo" class="kf-input" placeholder="例: 月末財布チェック誤差調整"/>' +
+                  '</div>' +
+                '</div>' +
+              '</div>'
+            : '') +
           (accType === 'emoney'
             ? '<div class="kf-field">' +
                 '<label>デフォルトのチャージ元（現金・クレカ・銀行）</label>' +
@@ -1893,7 +1931,14 @@
                       '<label>現在の使用額（' + esc(fmtDateShort(existingSummary.currentOpenCycle.closingDate)) + '締め → ' + esc(fmtDateShort(existingSummary.currentOpenCycle.paymentDate)) + '引落）</label>' +
                       '<input type="number" inputmode="numeric" id="kf-card-edit-post" name="editPost" class="kf-input num" min="0" value="' + esc(existingSummary.postClosingAmount) + '"/>' +
                     '</div>') +
-                '<div class="kf-row-sub kf-mt-8" style="white-space:normal;">金額を書き換えて下の「保存する」を押すと即反映されます。</div>' +
+                '<div style="margin-top:10px;">' +
+                  '<input type="hidden" name="cardReflectInBudget" id="kf-card-reflect-val" value="1"/>' +
+                  '<div class="kf-segment" id="kf-card-reflect-seg" style="margin-bottom:6px;background:rgba(255,255,255,0.7);">' +
+                    '<button type="button" class="active" data-action="set-card-reflect" data-val="1">📒 家計簿に反映する</button>' +
+                    '<button type="button" class="" data-action="set-card-reflect" data-val="0">🔧 請求額だけ修正</button>' +
+                  '</div>' +
+                  '<div id="kf-card-reflect-hint" class="kf-row-sub" style="white-space:normal;">差額を明細・月間/年間収支にも反映します。金額を書き換えて下の「保存する」を押してください。</div>' +
+                '</div>' +
               '</div>'
             : '') +
           (!existing
@@ -2618,6 +2663,28 @@
       };
     }
 
+    const accBalInput = document.getElementById('kf-acc-balance');
+    if (accBalInput) {
+      accBalInput.oninput = function () {
+        const oldBal = Math.round(Number(accBalInput.getAttribute('data-old-balance')) || 0);
+        const newBal = Math.round(Number(accBalInput.value) || 0);
+        const diff = newBal - oldBal;
+        const preview = document.getElementById('kf-acc-diff-preview');
+        if (preview) {
+          if (diff === 0) {
+            preview.textContent = '誤差 ¥0';
+            preview.style.color = 'var(--text-muted)';
+          } else if (diff < 0) {
+            preview.textContent = '誤差 -' + yen(Math.abs(diff)) + '（支出）';
+            preview.style.color = 'var(--rose)';
+          } else {
+            preview.textContent = '誤差 +' + yen(diff) + '（収入）';
+            preview.style.color = 'var(--emerald)';
+          }
+        }
+      };
+    }
+
     const fixedSourceSelects = document.querySelectorAll('.kf-fixed-source-sel');
     fixedSourceSelects.forEach(function (sel) {
       sel.onchange = function (e) {
@@ -2845,6 +2912,40 @@
       const el = document.getElementById('kf-charge-amt');
       if (el) {
         el.value = String((Number(el.value) || 0) + Number(btn.getAttribute('data-val')));
+      }
+    } else if (action === 'set-acc-reflect') {
+      const val = btn.getAttribute('data-val') === '1' ? '1' : '0';
+      const hidden = document.getElementById('kf-acc-reflect-val');
+      if (hidden) hidden.value = val;
+      const seg = document.getElementById('kf-acc-reflect-seg');
+      if (seg) {
+        seg.querySelectorAll('button').forEach(function (b) {
+          b.classList.toggle('active', b.getAttribute('data-val') === val);
+        });
+      }
+      const fields = document.getElementById('kf-acc-reflect-fields');
+      if (fields) fields.style.display = val === '1' ? 'block' : 'none';
+      const hint = document.getElementById('kf-acc-reflect-hint');
+      if (hint) {
+        hint.textContent = val === '1'
+          ? '残高の差額を「支出（減った分）」または「収入（増えた分）」として明細・月間/年間収支に記録します。'
+          : '残高のみ書き換えます（明細・今月の収支・年間合計には反映しません）。';
+      }
+    } else if (action === 'set-card-reflect') {
+      const val = btn.getAttribute('data-val') === '0' ? '0' : '1';
+      const hidden = document.getElementById('kf-card-reflect-val');
+      if (hidden) hidden.value = val;
+      const seg = document.getElementById('kf-card-reflect-seg');
+      if (seg) {
+        seg.querySelectorAll('button').forEach(function (b) {
+          b.classList.toggle('active', b.getAttribute('data-val') === val);
+        });
+      }
+      const hint = document.getElementById('kf-card-reflect-hint');
+      if (hint) {
+        hint.textContent = val === '1'
+          ? '差額を明細・月間/年間収支にも反映します。金額を書き換えて下の「保存する」を押してください。'
+          : 'カード請求額・引落額のみ修正します（今月の支出や年間収支には計上しません）。';
       }
     } else if (action === 'open-reserve-spend-modal') {
       state.modal = { type: 'reserve-spend', data: { accId: btn.getAttribute('data-accid') || '' } };
@@ -3119,10 +3220,42 @@
           : {};
 
       let nextAccounts;
+      let nextTxs = state.store.transactions || [];
+      let toastMsg = '「' + name + '」を保存しました';
+
       if (id) {
-        nextAccounts = state.store.accounts.map(function (a) {
-          return a.id === id ? Object.assign({}, a, { name: name, balance: balance }, extraPatch) : a;
-        });
+        const existingAcc = getAccountById(id);
+        const reflectInBudget = fd.get('reflectInBudget') === '1';
+        const oldBalance = existingAcc ? Math.round(Number(existingAcc.balance) || 0) : balance;
+        const diff = balance - oldBalance;
+
+        if (existingAcc && reflectInBudget && diff !== 0) {
+          const adjTx = StoreAPI.createBalanceAdjustmentTx(
+            Object.assign({}, existingAcc, { name: name }),
+            oldBalance,
+            balance,
+            {
+              date: String(fd.get('adjustDate') || CardBilling.todayYMD()),
+              category: String(fd.get('adjustCategory') || '残高調整'),
+              description: String(fd.get('adjustMemo') || '').trim()
+            }
+          );
+          nextAccounts = state.store.accounts.map(function (a) {
+            return a.id === id ? Object.assign({}, a, { name: name, balance: oldBalance }, extraPatch) : a;
+          });
+          if (adjTx) {
+            nextAccounts = StoreAPI.applyTransactionToAccounts(nextAccounts, adjTx, 1);
+            nextTxs = [adjTx].concat(nextTxs);
+            toastMsg = '「' + name + '」を調整し、家計簿に' + (diff < 0 ? '支出 ' : '収入 ') + yen(Math.abs(diff)) + ' を反映しました';
+          }
+        } else {
+          nextAccounts = state.store.accounts.map(function (a) {
+            return a.id === id ? Object.assign({}, a, { name: name, balance: balance }, extraPatch) : a;
+          });
+          if (existingAcc && diff !== 0) {
+            toastMsg = '「' + name + '」の残高のみ更新しました（家計簿には未反映）';
+          }
+        }
       } else {
         const newAcc = Object.assign({
           id: 'acc-' + type + '-' + Date.now(),
@@ -3135,7 +3268,7 @@
         nextAccounts = state.store.accounts.concat([newAcc]);
       }
       state.modal = null;
-      commitStore(Object.assign({}, state.store, { accounts: nextAccounts }), '「' + name + '」を保存しました');
+      commitStore(Object.assign({}, state.store, { accounts: nextAccounts, transactions: nextTxs }), toastMsg);
     }
 
     else if (formId === 'kf-modal-charge-form') {
@@ -3288,6 +3421,7 @@
           const curSum = CardBilling.getCardSummary(cardObj, nextTxs, today);
           const editClosedRaw = fd.get('editClosed');
           const editPostRaw = fd.get('editPost');
+          const excludeCardAdjFromBudget = fd.get('cardReflectInBudget') === '0';
 
           if (editClosedRaw !== null && editClosedRaw !== '') {
             const targetClosed = Math.max(0, Math.round(Number(editClosedRaw) || 0));
@@ -3303,10 +3437,11 @@
                 date: targetClosedDate,
                 amount: diffClosed,
                 fromAccountId: cardObj.id,
-                category: '貯金・その他積立',
+                category: '残高調整',
                 subCategory: '残高調整',
                 description: name + ' 引落確定額の修正',
-                source: 'manual',
+                excludeFromBudget: excludeCardAdjFromBudget,
+                source: 'balance-adjust',
                 createdAt: new Date().toISOString()
               });
             }
@@ -3322,10 +3457,11 @@
                 date: today,
                 amount: diffPost,
                 fromAccountId: cardObj.id,
-                category: '貯金・その他積立',
+                category: '残高調整',
                 subCategory: '残高調整',
                 description: name + ' 締め後利用額の修正',
-                source: 'manual',
+                excludeFromBudget: excludeCardAdjFromBudget,
+                source: 'balance-adjust',
                 createdAt: new Date().toISOString()
               });
             }

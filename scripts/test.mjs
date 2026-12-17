@@ -703,4 +703,66 @@ function createMockStorage(initial = {}) {
   console.log('PASS [13]: 年間収支まとめ（1/1〜12/31 厳密集計・振替除外・月別＆カテゴリ別）');
 }
 
+// =========================================================================
+// Test 14: 残高誤差調整（家計簿反映ON/OFF・財布増減・積立連動非破壊・カード家計簿外）
+// =========================================================================
+{
+  let accounts = [
+    { id: 'cash-1', name: '現金（財布）', type: 'cash', balance: 10000 },
+    { id: 'bank-1', name: 'みなと銀行', type: 'bank', balance: 100000 },
+    { id: 'card-1', name: '楽天カード', type: 'credit_card', balance: 0, closingDay: 15, paymentDay: 10, paymentMonthOffset: 1, linkedBankAccountId: 'bank-1' },
+    { id: 'res-1', name: 'ガソリン積立', type: 'reserve', balance: 20000, linkedBankAccountId: 'bank-1' }
+  ];
+  let txs = [];
+
+  // 1) Wallet shortage: ¥10,000 -> ¥8,800 (reflect ON) -> expense ¥1,200
+  const txShort = StoreAPI.createBalanceAdjustmentTx(accounts[0], 10000, 8800, { date: '2026-12-31', category: '残高調整', description: '月末財布チェック' });
+  assert.equal(txShort.type, 'expense');
+  assert.equal(txShort.amount, 1200);
+  assert.equal(txShort.fromAccountId, 'cash-1');
+  accounts = StoreAPI.applyTransactionToAccounts(accounts, txShort, 1);
+  txs.unshift(txShort);
+  assert.equal(accounts.find((a) => a.id === 'cash-1').balance, 8800);
+
+  // 2) Wallet surplus: ¥8,800 -> ¥9,300 (reflect ON) -> income ¥500
+  const txSurplus = StoreAPI.createBalanceAdjustmentTx(accounts[0], 8800, 9300, { date: '2026-12-31' });
+  assert.equal(txSurplus.type, 'income');
+  assert.equal(txSurplus.amount, 500);
+  assert.equal(txSurplus.toAccountId, 'cash-1');
+  accounts = StoreAPI.applyTransactionToAccounts(accounts, txSurplus, 1);
+  txs.unshift(txSurplus);
+  assert.equal(accounts.find((a) => a.id === 'cash-1').balance, 9300);
+
+  // 3) Reserve adjustment: ¥20,000 -> ¥18,500 (reflect ON) -> reserve drops ¥1,500, linked bank untouched!
+  const txRes = StoreAPI.createBalanceAdjustmentTx(accounts[3], 20000, 18500, { date: '2026-12-31' });
+  assert.equal(txRes.linkedBankAccountId, '', 'Balance adjustment must not cascade to linked bank');
+  accounts = StoreAPI.applyTransactionToAccounts(accounts, txRes, 1);
+  txs.unshift(txRes);
+  assert.equal(accounts.find((a) => a.id === 'res-1').balance, 18500);
+  assert.equal(accounts.find((a) => a.id === 'bank-1').balance, 100000, 'Linked bank remains untouched');
+
+  // 4) Card adjustment with excludeFromBudget: true -> counts in card bill, excluded from annual budget!
+  txs.unshift({
+    id: 'tx-card-excl',
+    type: 'expense',
+    date: '2026-12-10',
+    amount: 7000,
+    fromAccountId: 'card-1',
+    category: '残高調整',
+    excludeFromBudget: true
+  });
+  const cardSum = CardBilling.getCardSummary(accounts[2], txs, '2027-01-09');
+  assert.equal(cardSum.closedTotalAmount, 7000, 'Card bill still includes excludeFromBudget adjustment');
+
+  const ann = StoreAPI.computeAnnualSummary(txs, 2026);
+  assert.equal(ann.income, 500, 'Annual income includes ¥500 surplus');
+  assert.equal(ann.totalExpense, 2700, 'Annual expense includes ¥1,200 + ¥1,500 and excludes ¥7,000 excludeFromBudget');
+  assert.equal(ann.net, -2200);
+
+  // 5) Zero diff returns null
+  assert.equal(StoreAPI.createBalanceAdjustmentTx(accounts[0], 9300, 9300), null);
+
+  console.log('PASS [14]: 残高誤差調整（家計簿反映ON/OFF・財布増減・積立連動非破壊・カード家計簿外）');
+}
+
 console.log('\nALL TESTS PASSED!');

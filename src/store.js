@@ -708,7 +708,7 @@
     }
 
     (transactions || []).forEach(function (t) {
-      if (!t || !t.date) return;
+      if (!t || !t.date || t.excludeFromBudget) return;
       const d = String(t.date).slice(0, 10);
       if (d < startDate || d > endDate) return;
       const mIdx = Number(d.slice(5, 7)) - 1;
@@ -763,6 +763,39 @@
     };
   }
 
+  /**
+   * Build a balance discrepancy adjustment transaction when user opts to reflect it in the budget.
+   * diff = newBalance - oldBalance:
+   * - diff < 0 -> expense (money spent/missing)
+   * - diff > 0 -> income (extra money found)
+   * Intentionally omits linkedBankAccountId so only the adjusted account changes balance.
+   */
+  function createBalanceAdjustmentTx(account, oldBalance, newBalance, opts) {
+    if (!account) return null;
+    const diff = Math.round(Number(newBalance) || 0) - Math.round(Number(oldBalance) || 0);
+    if (diff === 0) return null;
+    const o = opts || {};
+    const date = o.date || CardBilling.todayYMD();
+    const isShortage = diff < 0;
+    const amount = Math.abs(diff);
+    const defaultCat = o.category || '残高調整';
+    const defaultDesc = (o.description && String(o.description).trim()) || (account.name + ' 残高誤差調整');
+    return {
+      id: 'tx-bal-adj-' + Date.now() + '-' + Math.floor(Math.random() * 1000),
+      type: isShortage ? 'expense' : 'income',
+      date: date,
+      amount: amount,
+      fromAccountId: isShortage ? account.id : undefined,
+      toAccountId: isShortage ? undefined : account.id,
+      linkedBankAccountId: '',
+      category: defaultCat,
+      subCategory: '誤差調整',
+      description: defaultDesc,
+      source: 'balance-adjust',
+      createdAt: new Date().toISOString()
+    };
+  }
+
   return {
     STORE_KEY_PRIMARY: STORE_KEY_PRIMARY,
     STORE_KEY_LEGACY: STORE_KEY_LEGACY,
@@ -781,6 +814,7 @@
     loadSettings: loadSettings,
     saveSettings: saveSettings,
     getAvailableYears: getAvailableYears,
-    computeAnnualSummary: computeAnnualSummary
+    computeAnnualSummary: computeAnnualSummary,
+    createBalanceAdjustmentTx: createBalanceAdjustmentTx
   };
 });
