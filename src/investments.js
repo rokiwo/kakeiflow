@@ -288,6 +288,41 @@
   }
 
   /**
+   * Compute cumulative principal for an investment account as of a specific date (YYYY-MM-DD).
+   * Prevents backdated Friday snapshots from storing future months' principal.
+   */
+  function getPrincipalAsOfDate(store, acc, asOfDateStr) {
+    if (!acc) return 0;
+    const cutoff = String(asOfDateStr || '9999-12-31').slice(0, 10);
+    const rules = Array.isArray(store.recurringRules) ? store.recurringRules : [];
+    const rule = findLinkedRule(rules, acc.linkedRuleId);
+    if (!rule) return Math.max(0, acc.pastPrincipalOffset);
+    const txs = Array.isArray(store.transactions) ? store.transactions : [];
+    const executedPrincipal = txs
+      .filter(function (t) {
+        return t && t.type === 'expense' && t.recurringRuleId === rule.id && String(t.date || '').slice(0, 10) <= cutoff;
+      })
+      .reduce(function (s, t) { return s + (Number(t.amount) || 0); }, 0);
+    return Math.max(0, acc.pastPrincipalOffset + executedPrincipal);
+  }
+
+  function syncReserveInvestmentBalances(store, snapshots, summary) {
+    const sum = summary || getInvestmentSummary(Object.assign({}, store, { investmentSnapshots: snapshots }));
+    const latestSnap = snapshots.length > 0 ? snapshots[snapshots.length - 1] : null;
+    const nisaSum = latestSnap
+      ? sum.nisaItems.reduce(function (s, it) { return s + getSnapshotValueForAccount(latestSnap, it.account); }, 0)
+      : sum.nisaTotal.principal;
+    const idecoSum = latestSnap
+      ? sum.idecoItems.reduce(function (s, it) { return s + getSnapshotValueForAccount(latestSnap, it.account); }, 0)
+      : sum.idecoTotal.principal;
+    return (store.accounts || []).map(function (a) {
+      if (a.id === 'acc-res-nisa') return Object.assign({}, a, { balance: nisaSum });
+      if (a.id === 'acc-res-ideco') return Object.assign({}, a, { balance: idecoSum });
+      return a;
+    });
+  }
+
+  /**
    * Upsert a Friday (or chosen date) snapshot with dynamic account values map.
    * entry: { id?, date, values: { [invAccId]: number }, memo? }
    */
@@ -303,7 +338,7 @@
         ? entry.values[id]
         : it.value;
       values[id] = Math.max(0, Math.round(Number(rawVal) || 0));
-      principals[id] = it.principal;
+      principals[id] = getPrincipalAsOfDate(store, it.account, date);
     });
 
     const snap = {
@@ -324,20 +359,7 @@
     }
     existing.sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; });
 
-    // Sync acc-res-nisa & acc-res-ideco balances with latest snapshot
-    const latestSnap = existing[existing.length - 1];
-    const nisaSum = summary.nisaItems.reduce(function (s, it) {
-      return s + getSnapshotValueForAccount(latestSnap, it.account);
-    }, 0);
-    const idecoSum = summary.idecoItems.reduce(function (s, it) {
-      return s + getSnapshotValueForAccount(latestSnap, it.account);
-    }, 0);
-
-    const accounts = (store.accounts || []).map(function (a) {
-      if (a.id === 'acc-res-nisa') return Object.assign({}, a, { balance: nisaSum });
-      if (a.id === 'acc-res-ideco') return Object.assign({}, a, { balance: idecoSum });
-      return a;
-    });
+    const accounts = syncReserveInvestmentBalances(store, existing, summary);
 
     return Object.assign({}, store, {
       accounts: accounts,
@@ -347,8 +369,11 @@
   }
 
   function deleteWeeklySnapshot(store, snapId) {
-    const next = (store.investmentSnapshots || []).filter(function (s) { return s.id !== snapId; });
-    return Object.assign({}, store, { investmentSnapshots: next });
+    const next = (store.investmentSnapshots || [])
+      .filter(function (s) { return s.id !== snapId; })
+      .sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; });
+    const accounts = syncReserveInvestmentBalances(store, next);
+    return Object.assign({}, store, { accounts: accounts, investmentSnapshots: next });
   }
 
   /**
@@ -584,6 +609,7 @@
     getSnapshotValueForAccount: getSnapshotValueForAccount,
     getSnapshotPrincipalForAccount: getSnapshotPrincipalForAccount,
     getRuleExecutedStats: getRuleExecutedStats,
+    getPrincipalAsOfDate: getPrincipalAsOfDate,
     getInvestmentSummary: getInvestmentSummary,
     upsertWeeklySnapshot: upsertWeeklySnapshot,
     deleteWeeklySnapshot: deleteWeeklySnapshot,

@@ -765,4 +765,107 @@ function createMockStorage(initial = {}) {
   console.log('PASS [14]: 残高誤差調整（家計簿反映ON/OFF・財布増減・積立連動非破壊・カード家計簿外）');
 }
 
+// =========================================================================
+// Test 15: 積立枠の二重支出防止・複数月スキップ固定費自動補完・過去金曜スナップ元本
+// =========================================================================
+{
+  let store = StoreAPI.createDefaultStore(new Date('2026-12-17T00:00:00'));
+  store.accounts.find((a) => a.id === 'acc-bank-minato').balance = 1000000;
+
+  // 1) Reserve allocation excluded from totalExpense, actual spend counted once
+  const utilSpend = {
+    id: 'tx-util-real',
+    type: 'expense',
+    date: '2026-12-20',
+    amount: 15000,
+    fromAccountId: 'acc-res-utility',
+    linkedBankAccountId: 'acc-bank-minato',
+    category: '水道・光熱費',
+    description: '電気代'
+  };
+  store.accounts = StoreAPI.applyTransactionToAccounts(store.accounts, utilSpend, 1);
+  store.transactions.unshift(utilSpend);
+
+  const ann2026 = StoreAPI.computeAnnualSummary(store.transactions, 2026, store.accounts);
+  // Default 14 fixed = ¥185,314, of which 7 bank-internal reserves = 20000+9000+5000+35000+3000+7500+5000 = ¥84,500
+  // Real fixed (loan, mgmt, wife, work, lease, nisa, ideco) = ¥100,814
+  assert.equal(ann2026.reserveAllocTotal, 84500, 'Bank-internal reserve allocations separated cleanly');
+  assert.equal(ann2026.fixedExpense, 100814, 'Real fixed expense excludes bank-internal reserve allocations');
+  assert.equal(ann2026.variableExpense, 15000, 'Actual reserve spend counted once');
+  assert.equal(ann2026.totalExpense, 115814, 'No double counting between monthly reserve alloc and real spend');
+
+  // 2) Multi-month gap catch-up: lastExecutedMonth = 2026-12, user opens app on 2027-03-10 -> catches up Jan, Feb, Mar!
+  store = Loans.upsertLoan(store, { id: 'loan-housing', name: '住宅ローン', currentRemaining: 10000000, linkedRuleId: 'rec-4-loan' });
+  const catchUp = StoreAPI.runMonthlyRecurringRules(store, '2027-03-10');
+  store = catchUp.store;
+  assert.equal(catchUp.executedCount, 14 * 3, 'All 14 rules executed for Jan, Feb, and Mar (42 txs)');
+  assert.equal(Loans.getLoanSummary(store).items[0].remaining, 10000000 - 38864 * 3, 'Loan auto-deducted 3 months');
+
+  // 3) Backdated Friday snapshot uses principal as of that Friday (not future months!)
+  // NISA rule rec-8-nisa is ¥10,000/mo on 1st: 2026-12-01, 2027-01-01, 2027-02-01, 2027-03-01 (total ¥40,000 by Mar)
+  // Recording a backdated snapshot on 2027-01-15 must store principal = ¥20,000 (Dec + Jan only)!
+  store = Investments.upsertWeeklySnapshot(store, { date: '2027-01-15', values: { 'inv-nisa-1': 22000, 'inv-ideco-1': 11000 } });
+  const janSnap = store.investmentSnapshots.find((s) => s.date === '2027-01-15');
+  assert.equal(janSnap.principals['inv-nisa-1'], 20000, 'Backdated Jan snapshot stores Dec+Jan principal (¥20,000), not Mar (¥40,000)');
+  assert.equal(janSnap.principals['inv-ideco-1'], 10000, 'Backdated Jan snapshot stores Dec+Jan iDeCo principal (¥10,000)');
+
+  // Deleting snapshot re-syncs acc-res-nisa back to current principal (¥40,000)
+  store = Investments.deleteWeeklySnapshot(store, janSnap.id);
+  assert.equal(store.accounts.find((a) => a.id === 'acc-res-nisa').balance, 40000, 'Deleting last snapshot re-syncs NISA reserve balance');
+
+  console.log('PASS [15]: 積立枠の二重支出防止・複数月スキップ固定費自動補完・過去金曜スナップ元本＆削除同期');
+}
+
+// =========================================================================
+// Test 16: 追加カード手動引落・リセット時ローン保全・JSON復元正規化・共通自動積立マッチ
+// =========================================================================
+{
+  let store = {
+    accounts: [
+      { id: 'bank-1', name: 'みなと銀行', type: 'bank', balance: 500000 },
+      { id: 'card-1', name: '楽天カード', type: 'credit_card', balance: 0, closingDay: 15, paymentDay: 10, paymentMonthOffset: 1, linkedBankAccountId: 'bank-1', settledCycles: [] },
+      { id: 'res-gas', name: 'ガソリン積立', type: 'reserve', balance: 15000, linkedBankAccountId: 'card-1', deductBankOnDeposit: false, autoMatchCategory: '自動車', autoMatchKeyword: 'ガソリン' }
+    ],
+    transactions: [
+      { id: 'tx-c1', type: 'expense', date: '2026-12-10', amount: 10000, fromAccountId: 'card-1', category: '食費' }
+    ],
+    recurringRules: [],
+    loans: [{ id: 'loan-1', name: '住宅ローン', baseBalance: 5000000, isConfigured: true, linkedRuleId: '', prepayments: [] }]
+  };
+
+  // 1) Auto-settle Dec 15 cycle on Jan 10, then add a late receipt dated Dec 12 and settle manually -> unique withdrawal tx logged!
+  store = CardBilling.processCardWithdrawals(store, '2027-01-10').store;
+  assert.equal(store.accounts.find((a) => a.id === 'bank-1').balance, 490000);
+  store.transactions.unshift({ id: 'tx-c2-late', type: 'expense', date: '2026-12-12', amount: 3000, fromAccountId: 'card-1', category: '食費' });
+  const extraSettle = CardBilling.processCardWithdrawals(store, '2027-01-12', { manualCardId: 'card-1' });
+  store = extraSettle.store;
+  assert.equal(store.accounts.find((a) => a.id === 'bank-1').balance, 487000, 'Extra manual settlement deducts late ¥3,000');
+  const withdrawalTxs = store.transactions.filter((t) => t.type === 'transfer' && t.cardCycleKey === '2026-12-15');
+  assert.equal(withdrawalTxs.length, 2, 'Second settlement creates unique extra withdrawal tx without collision');
+
+  // 2) Prepay loan ¥200,000 then resetNonFixedTransactions -> loan remaining stays ¥4,800,000 with empty prepayments!
+  store = Loans.addPrepayment(store, { loanId: 'loan-1', amount: 200000, fromAccountId: 'bank-1', date: '2027-01-15' }, StoreAPI.applyTransactionToAccounts);
+  assert.equal(Loans.getLoanSummary(store).items[0].remaining, 4800000);
+  const resetRes = StoreAPI.resetNonFixedTransactions(store, '2027-01-16');
+  assert.equal(resetRes.store.loans[0].prepayments.length, 0, 'Prepayment history cleaned on reset');
+  assert.equal(Loans.getLoanSummary(resetRes.store).items[0].remaining, 4800000, 'Loan remaining preserved after reset');
+  assert.equal(resetRes.store.accounts.find((a) => a.id === 'card-1').settledCycles.length, 0, 'Orphaned settledCycles cleaned on reset');
+
+  // 3) normalizeImportedStore preserves restored transactions without running destructive nonFixedResetV2
+  const legacyBackup = {
+    accounts: [{ id: 'bank-old', name: '旧銀行', type: 'bank', balance: 123456 }],
+    transactions: [{ id: 'tx-old', type: 'expense', date: '2026-11-05', amount: 5000, fromAccountId: 'bank-old', category: '食費' }]
+  };
+  const restored = StoreAPI.normalizeImportedStore(legacyBackup, '2026-12-17');
+  assert.equal(restored.transactions.length, 1, 'Restored backup keeps its non-fixed transactions');
+  assert.ok(Array.isArray(restored.loans) && restored.loans.length >= 1, 'Restored backup initializes loans cleanly');
+  assert.ok(Array.isArray(restored.investmentAccounts) && restored.investmentAccounts.length >= 4, 'Restored backup initializes investmentAccounts');
+
+  // 4) Shared findAutoMatchingReserve works for GAS / AI / Manual
+  const matched = StoreAPI.findAutoMatchingReserve(store.accounts, '自動車', '', 'ENEOS ガソリン給油');
+  assert.equal(matched && matched.id, 'res-gas', 'Shared auto-match helper detects ガソリン積立');
+
+  console.log('PASS [16]: 追加カード手動引落・リセット時ローン保全・JSON復元正規化・共通自動積立マッチ');
+}
+
 console.log('\nALL TESTS PASSED!');

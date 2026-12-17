@@ -176,11 +176,23 @@
 
   /**
    * Default initial transactions: ONLY the 14 fixed recurring costs (no salary / no variable).
+   * Stamps `reserveAllocation` on bank-internal reserve deposits and `appliedToAccounts: false`
+   * because initial bank balances start at ¥0 (not yet deducted).
    */
-  function createDefaultFixedTransactions(rules, monthStr) {
+  function createDefaultFixedTransactions(rules, monthStr, accounts) {
     const m = monthStr || CardBilling.todayYMD().slice(0, 7);
     const date = m + '-01';
+    const accList = Array.isArray(accounts) ? accounts : createDefaultAccounts();
     return (rules || []).filter(function (r) { return r.isActive; }).map(function (r, idx) {
+      const targetReserve = r.toReserveAccountId
+        ? accList.find(function (a) { return a.id === r.toReserveAccountId; })
+        : null;
+      const isReserveAlloc = Boolean(
+        targetReserve &&
+        targetReserve.type === 'reserve' &&
+        !isExternalInvestmentReserve(targetReserve.id) &&
+        targetReserve.deductBankOnDeposit !== true
+      );
       return {
         id: 'tx-fixed-' + m + '-' + r.id,
         type: 'expense',
@@ -188,6 +200,8 @@
         amount: r.amount,
         fromAccountId: r.fromAccountId,
         toAccountId: r.toReserveAccountId || undefined,
+        reserveAllocation: isReserveAlloc,
+        appliedToAccounts: false,
         category: r.category,
         subCategory: r.subCategory || '',
         minorCategory: r.minorCategory || '',
@@ -203,9 +217,10 @@
     const today = CardBilling.todayYMD(now);
     const curMonth = today.slice(0, 7);
     const rules = createDefaultRecurringRules(curMonth);
+    const accounts = createDefaultAccounts();
     return {
-      accounts: createDefaultAccounts(),
-      transactions: createDefaultFixedTransactions(rules, curMonth),
+      accounts: accounts,
+      transactions: createDefaultFixedTransactions(rules, curMonth, accounts),
       recurringRules: rules,
       categoryGroups: JSON.parse(JSON.stringify(DEFAULT_CATEGORIES)),
       sinkingFunds: [],
@@ -317,26 +332,92 @@
   }
 
   /**
+   * Returns true if tx is a bank-internal reserve allocation (money stays inside the bank
+   * in a labeled bucket and will be counted as actual expense when spent from the reserve).
+   * Prevents double-counting monthly reserve allocations + actual reserve spending!
+   */
+  function isReserveAllocationTx(tx, accounts) {
+    if (!tx || tx.type !== 'expense') return false;
+    if (tx.reserveAllocation === true) return true;
+    if (tx.reserveAllocation === false) return false;
+    if (!tx.toAccountId) return false;
+    if (isExternalInvestmentReserve(tx.toAccountId)) return false;
+    const toAcc = Array.isArray(accounts)
+      ? accounts.find(function (a) { return a.id === tx.toAccountId; })
+      : null;
+    if (toAcc) {
+      return toAcc.type === 'reserve' && toAcc.deductBankOnDeposit !== true;
+    }
+    return String(tx.toAccountId).indexOf('acc-res-') === 0;
+  }
+
+  /**
+   * Shared auto-matching helper for reserve accounts (used by manual input, AI input, and GAS receipt sync).
+   */
+  function findAutoMatchingReserve(accounts, category, subCategory, description) {
+    const reserves = (accounts || []).filter(function (a) {
+      return a && a.type === 'reserve' && !isExternalInvestmentReserve(a.id);
+    });
+    const hay = ((subCategory || '') + ' ' + (description || '')).toLowerCase();
+    for (let i = 0; i < reserves.length; i++) {
+      const r = reserves[i];
+      const matchCat = (r.autoMatchCategory || '').trim();
+      const matchKw = (r.autoMatchKeyword || '').trim().toLowerCase();
+      if (!matchCat && !matchKw) continue;
+      const catOk = !matchCat || matchCat === category;
+      const kwOk = !matchKw || hay.includes(matchKw);
+      if (catOk && kwOk) return r;
+    }
+    return null;
+  }
+
+  /**
    * Reset all non-fixed transactions (removes all incomes and variable expenses,
    * preserving fixed cost rules and fixed recurring transactions).
+   * Also cleans up orphaned card settledCycles/cardSettlements and folds loan prepayments
+   * into baseBalance so loan remaining stays accurate without dangling tx references.
    */
   function resetNonFixedTransactions(store, asOfDateStr) {
     const keptTxs = (store.transactions || []).filter(isFixedTransaction);
     const removedCount = (store.transactions || []).length - keptTxs.length;
+    const keptCycleKeys = new Set(
+      keptTxs.map(function (t) { return t.settledCycleKey; }).filter(Boolean)
+    );
 
-    // Recompute credit card balances based only on kept unsettled expenses
+    // Recompute credit card balances & prune orphaned settledCycles
     const accounts = (store.accounts || []).map(function (acc) {
       if (acc.type === 'credit_card') {
-        const s = CardBilling.getCardSummary(acc, keptTxs, asOfDateStr);
-        return Object.assign({}, acc, { balance: s.totalUnsettled });
+        const cleanedCycles = (Array.isArray(acc.settledCycles) ? acc.settledCycles : []).filter(function (ck) {
+          return keptCycleKeys.has(ck);
+        });
+        const cardCopy = Object.assign({}, acc, { settledCycles: cleanedCycles });
+        const s = CardBilling.getCardSummary(cardCopy, keptTxs, asOfDateStr);
+        cardCopy.balance = s.totalUnsettled;
+        return cardCopy;
       }
       return Object.assign({}, acc);
     });
+
+    // Fold existing loan prepayments into baseBalance before clearing prepayment history
+    // so current loan remaining balance stays accurate with zero orphaned prepayment tx references
+    let nextLoans = store.loans;
+    if (Loans && Array.isArray(store.loans)) {
+      const curSummary = Loans.getLoanSummary(store);
+      nextLoans = curSummary.items.map(function (it) {
+        const execKept = Loans.getRuleExecutedLoanStats({ transactions: keptTxs }, it.loan.linkedRuleId);
+        return Object.assign({}, it.loan, {
+          baseBalance: it.loan.isConfigured ? (it.remaining + execKept.executedTotal) : 0,
+          prepayments: []
+        });
+      });
+    }
 
     return {
       store: Object.assign({}, store, {
         accounts: accounts,
         transactions: keptTxs,
+        cardSettlements: [],
+        loans: nextLoans,
         migrations: Object.assign({}, store.migrations || {}, {
           nonFixedResetV2: new Date().toISOString()
         })
@@ -414,8 +495,17 @@
     });
   }
 
+  function nextMonthStr(ym) {
+    const parts = String(ym || '').split('-').map(Number);
+    if (parts.length !== 2 || isNaN(parts[0]) || isNaN(parts[1])) return '';
+    const dt = new Date(parts[0], parts[1], 1); // month1 -> next month 0-indexed
+    return dt.getFullYear() + '-' + String(dt.getMonth() + 1).padStart(2, '0');
+  }
+
   /**
-   * Auto-register active monthly recurring fixed costs for current month if not yet run.
+   * Auto-register active monthly recurring fixed costs.
+   * Also catches up any skipped past months (up to 12 months) if the app was not opened
+   * for one or more months, so fixed costs, NISA/iDeCo months, and loan repayments stay accurate.
    */
   function runMonthlyRecurringRules(store, asOfDateStr) {
     const today = asOfDateStr || CardBilling.todayYMD();
@@ -428,48 +518,74 @@
 
     const nextRules = (store.recurringRules || []).map(function (rule) {
       if (!rule || !rule.isActive) return rule;
-      if (rule.lastExecutedMonth === curMonth) return rule;
-      const runDay = Math.min(28, Math.max(1, Number(rule.dayOfMonth) || 1));
-      if (todayDay < runDay) return rule;
+      if (rule.lastExecutedMonth && rule.lastExecutedMonth >= curMonth) return rule;
 
-      // Check if already created this month for safety
-      const exists = transactions.some(function (t) {
-        return t.recurringRuleId === rule.id && String(t.date || '').startsWith(curMonth);
-      });
-      if (exists) {
-        return Object.assign({}, rule, { lastExecutedMonth: curMonth });
+      const runDay = Math.min(28, Math.max(1, Number(rule.dayOfMonth) || 1));
+
+      // Build list of candidate months from nextMonth(lastExecutedMonth) .. curMonth (max 12 months)
+      const targetMonths = [];
+      if (rule.lastExecutedMonth && /^\d{4}-\d{2}$/.test(rule.lastExecutedMonth)) {
+        let cursor = nextMonthStr(rule.lastExecutedMonth);
+        let guard = 0;
+        while (cursor && cursor <= curMonth && guard < 12) {
+          targetMonths.push(cursor);
+          cursor = nextMonthStr(cursor);
+          guard++;
+        }
+      } else {
+        targetMonths.push(curMonth);
       }
 
-      const targetReserve = rule.toReserveAccountId
-        ? accounts.find(function (a) { return a.id === rule.toReserveAccountId; })
-        : null;
-      const isReserveAlloc = Boolean(
-        targetReserve &&
-        targetReserve.type === 'reserve' &&
-        !isExternalInvestmentReserve(targetReserve.id) &&
-        targetReserve.deductBankOnDeposit !== true
-      );
+      let latestMonthDone = rule.lastExecutedMonth || '';
 
-      const tx = {
-        id: 'tx-fixed-' + curMonth + '-' + rule.id + '-' + Date.now(),
-        type: 'expense',
-        date: curMonth + '-' + String(runDay).padStart(2, '0'),
-        amount: Number(rule.amount) || 0,
-        fromAccountId: rule.fromAccountId,
-        toAccountId: rule.toReserveAccountId || undefined,
-        reserveAllocation: isReserveAlloc,
-        category: rule.category || 'その他',
-        subCategory: rule.subCategory || '',
-        minorCategory: rule.minorCategory || '',
-        description: rule.name,
-        recurringRuleId: rule.id,
-        source: 'recurring',
-        createdAt: new Date().toISOString()
-      };
-      accounts = applyTransactionToAccounts(accounts, tx, 1);
-      transactions.unshift(tx);
-      executedCount++;
-      return Object.assign({}, rule, { lastExecutedMonth: curMonth });
+      targetMonths.forEach(function (ym) {
+        if (ym === curMonth && todayDay < runDay) return;
+
+        // Check if already created for this month for safety
+        const exists = transactions.some(function (t) {
+          return t.recurringRuleId === rule.id && String(t.date || '').startsWith(ym);
+        });
+        if (exists) {
+          if (!latestMonthDone || ym > latestMonthDone) latestMonthDone = ym;
+          return;
+        }
+
+        const targetReserve = rule.toReserveAccountId
+          ? accounts.find(function (a) { return a.id === rule.toReserveAccountId; })
+          : null;
+        const isReserveAlloc = Boolean(
+          targetReserve &&
+          targetReserve.type === 'reserve' &&
+          !isExternalInvestmentReserve(targetReserve.id) &&
+          targetReserve.deductBankOnDeposit !== true
+        );
+
+        const tx = {
+          id: 'tx-fixed-' + ym + '-' + rule.id + '-' + Date.now() + '-' + executedCount,
+          type: 'expense',
+          date: ym + '-' + String(runDay).padStart(2, '0'),
+          amount: Number(rule.amount) || 0,
+          fromAccountId: rule.fromAccountId,
+          toAccountId: rule.toReserveAccountId || undefined,
+          reserveAllocation: isReserveAlloc,
+          appliedToAccounts: true,
+          category: rule.category || 'その他',
+          subCategory: rule.subCategory || '',
+          minorCategory: rule.minorCategory || '',
+          description: rule.name,
+          recurringRuleId: rule.id,
+          source: 'recurring',
+          createdAt: new Date().toISOString()
+        };
+        accounts = applyTransactionToAccounts(accounts, tx, 1);
+        transactions.unshift(tx);
+        executedCount++;
+        if (!latestMonthDone || ym > latestMonthDone) latestMonthDone = ym;
+      });
+
+      return latestMonthDone !== (rule.lastExecutedMonth || '')
+        ? Object.assign({}, rule, { lastExecutedMonth: latestMonthDone })
+        : rule;
     });
 
     return {
@@ -679,10 +795,60 @@
   }
 
   /**
-   * Compute full-year income/expense summary strictly from Jan 1 (YYYY-01-01) to Dec 31 (YYYY-12-31).
-   * Transfers (card withdrawals, bank transfers, e-money charges) are excluded to avoid double counting.
+   * Normalize a restored JSON backup store safely without triggering destructive resets.
    */
-  function computeAnnualSummary(transactions, year) {
+  function normalizeImportedStore(rawStore, asOfDateStr) {
+    const today = asOfDateStr || CardBilling.todayYMD();
+    const def = createDefaultStore(new Date(today + 'T00:00:00'));
+    const accounts =
+      Array.isArray(rawStore.accounts) && rawStore.accounts.length > 0
+        ? rawStore.accounts.map(normalizeAccount)
+        : def.accounts;
+
+    let store = {
+      accounts: accounts,
+      transactions: Array.isArray(rawStore.transactions) ? rawStore.transactions : [],
+      recurringRules:
+        Array.isArray(rawStore.recurringRules) && rawStore.recurringRules.length > 0
+          ? rawStore.recurringRules
+          : def.recurringRules,
+      categoryGroups:
+        Array.isArray(rawStore.categoryGroups) && rawStore.categoryGroups.length > 0
+          ? rawStore.categoryGroups
+          : def.categoryGroups,
+      sinkingFunds: Array.isArray(rawStore.sinkingFunds) ? rawStore.sinkingFunds : [],
+      cardSettlements: Array.isArray(rawStore.cardSettlements) ? rawStore.cardSettlements : [],
+      investmentAccounts: Investments.normalizeInvestmentAccounts(rawStore),
+      investmentSnapshots: Array.isArray(rawStore.investmentSnapshots) ? rawStore.investmentSnapshots : [],
+      loans: Loans ? Loans.normalizeLoans(rawStore) : [],
+      migrations: Object.assign(
+        { nonFixedResetV2: new Date().toISOString(), presetBanksV3: new Date().toISOString() },
+        rawStore.migrations || {}
+      )
+    };
+
+    if (!store.migrations.reserveBankLinkV4) {
+      store = ensureReserveBankLinks(store);
+    }
+
+    // Sync card balances cleanly without unexpectedly running past auto-withdrawals during restore
+    store.accounts = store.accounts.map(function (a) {
+      if (a.type === 'credit_card') {
+        return Object.assign({}, a, {
+          balance: CardBilling.getCardSummary(a, store.transactions, today).totalUnsettled
+        });
+      }
+      return a;
+    });
+    return store;
+  }
+
+  /**
+   * Compute full-year income/expense summary strictly from Jan 1 (YYYY-01-01) to Dec 31 (YYYY-12-31).
+   * Transfers, excludeFromBudget entries, and bank-internal reserve allocations are separated/excluded
+   * from totalExpense so actual spending is never double-counted.
+   */
+  function computeAnnualSummary(transactions, year, accounts) {
     const yNum = Number(year) || new Date().getFullYear();
     const yStr = String(yNum);
     const startDate = yStr + '-01-01';
@@ -691,6 +857,7 @@
     let income = 0;
     let fixedExpense = 0;
     let variableExpense = 0;
+    let reserveAllocTotal = 0;
     let txCount = 0;
     const catMap = {};
     const months = [];
@@ -701,6 +868,7 @@
         income: 0,
         fixedExpense: 0,
         variableExpense: 0,
+        reserveAllocTotal: 0,
         totalExpense: 0,
         net: 0,
         count: 0
@@ -722,6 +890,11 @@
         mObj.count += 1;
         txCount += 1;
       } else if (t.type === 'expense') {
+        if (isReserveAllocationTx(t, accounts)) {
+          reserveAllocTotal += amt;
+          mObj.reserveAllocTotal += amt;
+          return;
+        }
         if (isFixedTransaction(t)) {
           fixedExpense += amt;
           mObj.fixedExpense += amt;
@@ -755,6 +928,7 @@
       income: income,
       fixedExpense: fixedExpense,
       variableExpense: variableExpense,
+      reserveAllocTotal: reserveAllocTotal,
       totalExpense: totalExpense,
       net: net,
       txCount: txCount,
@@ -805,10 +979,13 @@
     createDefaultRecurringRules: createDefaultRecurringRules,
     createDefaultStore: createDefaultStore,
     isFixedTransaction: isFixedTransaction,
+    isReserveAllocationTx: isReserveAllocationTx,
+    findAutoMatchingReserve: findAutoMatchingReserve,
     resetNonFixedTransactions: resetNonFixedTransactions,
     applyTransactionToAccounts: applyTransactionToAccounts,
     runMonthlyRecurringRules: runMonthlyRecurringRules,
     normalizeAccount: normalizeAccount,
+    normalizeImportedStore: normalizeImportedStore,
     loadAndInitializeStore: loadAndInitializeStore,
     saveStore: saveStore,
     loadSettings: loadSettings,

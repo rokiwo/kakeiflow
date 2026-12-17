@@ -1458,30 +1458,31 @@ details.kf-details[open] summary::after {
         }
 
         // 4. Create withdrawal transfer transaction for transparent ledger history
-        const withdrawalTxId = 'tx-cc-auto-' + card.id + '-' + cycleKey;
+        const baseWithdrawalId = 'tx-cc-auto-' + card.id + '-' + cycleKey;
+        const alreadyLogged = transactions.some(function (t) { return t.id === baseWithdrawalId; });
+        const withdrawalTxId = alreadyLogged
+          ? baseWithdrawalId + '-extra-' + Date.now()
+          : baseWithdrawalId;
         const withdrawalDate = manualCardId ? today : grp.cycle.paymentDate;
-        const alreadyLogged = transactions.some(function (t) { return t.id === withdrawalTxId; });
 
-        if (!alreadyLogged) {
-          transactions.unshift({
-            id: withdrawalTxId,
-            type: 'transfer',
-            date: withdrawalDate,
-            amount: grp.amount,
-            fromAccountId: bank.id,
-            toAccountId: card.id,
-            category: '振替・資金移動',
-            subCategory: 'カード引落',
-            description:
-              card.name +
-              ' 引落（' +
-              grp.cycle.closingDate.slice(5).replace('-', '/') +
-              '締め分）',
-            source: manualCardId ? 'manual' : 'auto_card',
-            cardCycleKey: cycleKey,
-            createdAt: new Date().toISOString()
-          });
-        }
+        transactions.unshift({
+          id: withdrawalTxId,
+          type: 'transfer',
+          date: withdrawalDate,
+          amount: grp.amount,
+          fromAccountId: bank.id,
+          toAccountId: card.id,
+          category: '振替・資金移動',
+          subCategory: 'カード引落',
+          description:
+            card.name +
+            ' 引落（' +
+            grp.cycle.closingDate.slice(5).replace('-', '/') +
+            '締め分' + (alreadyLogged ? '・追加' : '') + '）',
+          source: manualCardId ? 'manual' : 'auto_card',
+          cardCycleKey: cycleKey,
+          createdAt: new Date().toISOString()
+        });
 
         const record = {
           id: 'settle-' + card.id + '-' + cycleKey + '-' + Date.now(),
@@ -1846,6 +1847,41 @@ details.kf-details[open] summary::after {
   }
 
   /**
+   * Compute cumulative principal for an investment account as of a specific date (YYYY-MM-DD).
+   * Prevents backdated Friday snapshots from storing future months' principal.
+   */
+  function getPrincipalAsOfDate(store, acc, asOfDateStr) {
+    if (!acc) return 0;
+    const cutoff = String(asOfDateStr || '9999-12-31').slice(0, 10);
+    const rules = Array.isArray(store.recurringRules) ? store.recurringRules : [];
+    const rule = findLinkedRule(rules, acc.linkedRuleId);
+    if (!rule) return Math.max(0, acc.pastPrincipalOffset);
+    const txs = Array.isArray(store.transactions) ? store.transactions : [];
+    const executedPrincipal = txs
+      .filter(function (t) {
+        return t && t.type === 'expense' && t.recurringRuleId === rule.id && String(t.date || '').slice(0, 10) <= cutoff;
+      })
+      .reduce(function (s, t) { return s + (Number(t.amount) || 0); }, 0);
+    return Math.max(0, acc.pastPrincipalOffset + executedPrincipal);
+  }
+
+  function syncReserveInvestmentBalances(store, snapshots, summary) {
+    const sum = summary || getInvestmentSummary(Object.assign({}, store, { investmentSnapshots: snapshots }));
+    const latestSnap = snapshots.length > 0 ? snapshots[snapshots.length - 1] : null;
+    const nisaSum = latestSnap
+      ? sum.nisaItems.reduce(function (s, it) { return s + getSnapshotValueForAccount(latestSnap, it.account); }, 0)
+      : sum.nisaTotal.principal;
+    const idecoSum = latestSnap
+      ? sum.idecoItems.reduce(function (s, it) { return s + getSnapshotValueForAccount(latestSnap, it.account); }, 0)
+      : sum.idecoTotal.principal;
+    return (store.accounts || []).map(function (a) {
+      if (a.id === 'acc-res-nisa') return Object.assign({}, a, { balance: nisaSum });
+      if (a.id === 'acc-res-ideco') return Object.assign({}, a, { balance: idecoSum });
+      return a;
+    });
+  }
+
+  /**
    * Upsert a Friday (or chosen date) snapshot with dynamic account values map.
    * entry: { id?, date, values: { [invAccId]: number }, memo? }
    */
@@ -1861,7 +1897,7 @@ details.kf-details[open] summary::after {
         ? entry.values[id]
         : it.value;
       values[id] = Math.max(0, Math.round(Number(rawVal) || 0));
-      principals[id] = it.principal;
+      principals[id] = getPrincipalAsOfDate(store, it.account, date);
     });
 
     const snap = {
@@ -1882,20 +1918,7 @@ details.kf-details[open] summary::after {
     }
     existing.sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; });
 
-    // Sync acc-res-nisa & acc-res-ideco balances with latest snapshot
-    const latestSnap = existing[existing.length - 1];
-    const nisaSum = summary.nisaItems.reduce(function (s, it) {
-      return s + getSnapshotValueForAccount(latestSnap, it.account);
-    }, 0);
-    const idecoSum = summary.idecoItems.reduce(function (s, it) {
-      return s + getSnapshotValueForAccount(latestSnap, it.account);
-    }, 0);
-
-    const accounts = (store.accounts || []).map(function (a) {
-      if (a.id === 'acc-res-nisa') return Object.assign({}, a, { balance: nisaSum });
-      if (a.id === 'acc-res-ideco') return Object.assign({}, a, { balance: idecoSum });
-      return a;
-    });
+    const accounts = syncReserveInvestmentBalances(store, existing, summary);
 
     return Object.assign({}, store, {
       accounts: accounts,
@@ -1905,8 +1928,11 @@ details.kf-details[open] summary::after {
   }
 
   function deleteWeeklySnapshot(store, snapId) {
-    const next = (store.investmentSnapshots || []).filter(function (s) { return s.id !== snapId; });
-    return Object.assign({}, store, { investmentSnapshots: next });
+    const next = (store.investmentSnapshots || [])
+      .filter(function (s) { return s.id !== snapId; })
+      .sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; });
+    const accounts = syncReserveInvestmentBalances(store, next);
+    return Object.assign({}, store, { accounts: accounts, investmentSnapshots: next });
   }
 
   /**
@@ -2142,6 +2168,7 @@ details.kf-details[open] summary::after {
     getSnapshotValueForAccount: getSnapshotValueForAccount,
     getSnapshotPrincipalForAccount: getSnapshotPrincipalForAccount,
     getRuleExecutedStats: getRuleExecutedStats,
+    getPrincipalAsOfDate: getPrincipalAsOfDate,
     getInvestmentSummary: getInvestmentSummary,
     upsertWeeklySnapshot: upsertWeeklySnapshot,
     deleteWeeklySnapshot: deleteWeeklySnapshot,
@@ -2604,11 +2631,23 @@ details.kf-details[open] summary::after {
 
   /**
    * Default initial transactions: ONLY the 14 fixed recurring costs (no salary / no variable).
+   * Stamps `reserveAllocation` on bank-internal reserve deposits and `appliedToAccounts: false`
+   * because initial bank balances start at ¥0 (not yet deducted).
    */
-  function createDefaultFixedTransactions(rules, monthStr) {
+  function createDefaultFixedTransactions(rules, monthStr, accounts) {
     const m = monthStr || CardBilling.todayYMD().slice(0, 7);
     const date = m + '-01';
+    const accList = Array.isArray(accounts) ? accounts : createDefaultAccounts();
     return (rules || []).filter(function (r) { return r.isActive; }).map(function (r, idx) {
+      const targetReserve = r.toReserveAccountId
+        ? accList.find(function (a) { return a.id === r.toReserveAccountId; })
+        : null;
+      const isReserveAlloc = Boolean(
+        targetReserve &&
+        targetReserve.type === 'reserve' &&
+        !isExternalInvestmentReserve(targetReserve.id) &&
+        targetReserve.deductBankOnDeposit !== true
+      );
       return {
         id: 'tx-fixed-' + m + '-' + r.id,
         type: 'expense',
@@ -2616,6 +2655,8 @@ details.kf-details[open] summary::after {
         amount: r.amount,
         fromAccountId: r.fromAccountId,
         toAccountId: r.toReserveAccountId || undefined,
+        reserveAllocation: isReserveAlloc,
+        appliedToAccounts: false,
         category: r.category,
         subCategory: r.subCategory || '',
         minorCategory: r.minorCategory || '',
@@ -2631,9 +2672,10 @@ details.kf-details[open] summary::after {
     const today = CardBilling.todayYMD(now);
     const curMonth = today.slice(0, 7);
     const rules = createDefaultRecurringRules(curMonth);
+    const accounts = createDefaultAccounts();
     return {
-      accounts: createDefaultAccounts(),
-      transactions: createDefaultFixedTransactions(rules, curMonth),
+      accounts: accounts,
+      transactions: createDefaultFixedTransactions(rules, curMonth, accounts),
       recurringRules: rules,
       categoryGroups: JSON.parse(JSON.stringify(DEFAULT_CATEGORIES)),
       sinkingFunds: [],
@@ -2745,26 +2787,92 @@ details.kf-details[open] summary::after {
   }
 
   /**
+   * Returns true if tx is a bank-internal reserve allocation (money stays inside the bank
+   * in a labeled bucket and will be counted as actual expense when spent from the reserve).
+   * Prevents double-counting monthly reserve allocations + actual reserve spending!
+   */
+  function isReserveAllocationTx(tx, accounts) {
+    if (!tx || tx.type !== 'expense') return false;
+    if (tx.reserveAllocation === true) return true;
+    if (tx.reserveAllocation === false) return false;
+    if (!tx.toAccountId) return false;
+    if (isExternalInvestmentReserve(tx.toAccountId)) return false;
+    const toAcc = Array.isArray(accounts)
+      ? accounts.find(function (a) { return a.id === tx.toAccountId; })
+      : null;
+    if (toAcc) {
+      return toAcc.type === 'reserve' && toAcc.deductBankOnDeposit !== true;
+    }
+    return String(tx.toAccountId).indexOf('acc-res-') === 0;
+  }
+
+  /**
+   * Shared auto-matching helper for reserve accounts (used by manual input, AI input, and GAS receipt sync).
+   */
+  function findAutoMatchingReserve(accounts, category, subCategory, description) {
+    const reserves = (accounts || []).filter(function (a) {
+      return a && a.type === 'reserve' && !isExternalInvestmentReserve(a.id);
+    });
+    const hay = ((subCategory || '') + ' ' + (description || '')).toLowerCase();
+    for (let i = 0; i < reserves.length; i++) {
+      const r = reserves[i];
+      const matchCat = (r.autoMatchCategory || '').trim();
+      const matchKw = (r.autoMatchKeyword || '').trim().toLowerCase();
+      if (!matchCat && !matchKw) continue;
+      const catOk = !matchCat || matchCat === category;
+      const kwOk = !matchKw || hay.includes(matchKw);
+      if (catOk && kwOk) return r;
+    }
+    return null;
+  }
+
+  /**
    * Reset all non-fixed transactions (removes all incomes and variable expenses,
    * preserving fixed cost rules and fixed recurring transactions).
+   * Also cleans up orphaned card settledCycles/cardSettlements and folds loan prepayments
+   * into baseBalance so loan remaining stays accurate without dangling tx references.
    */
   function resetNonFixedTransactions(store, asOfDateStr) {
     const keptTxs = (store.transactions || []).filter(isFixedTransaction);
     const removedCount = (store.transactions || []).length - keptTxs.length;
+    const keptCycleKeys = new Set(
+      keptTxs.map(function (t) { return t.settledCycleKey; }).filter(Boolean)
+    );
 
-    // Recompute credit card balances based only on kept unsettled expenses
+    // Recompute credit card balances & prune orphaned settledCycles
     const accounts = (store.accounts || []).map(function (acc) {
       if (acc.type === 'credit_card') {
-        const s = CardBilling.getCardSummary(acc, keptTxs, asOfDateStr);
-        return Object.assign({}, acc, { balance: s.totalUnsettled });
+        const cleanedCycles = (Array.isArray(acc.settledCycles) ? acc.settledCycles : []).filter(function (ck) {
+          return keptCycleKeys.has(ck);
+        });
+        const cardCopy = Object.assign({}, acc, { settledCycles: cleanedCycles });
+        const s = CardBilling.getCardSummary(cardCopy, keptTxs, asOfDateStr);
+        cardCopy.balance = s.totalUnsettled;
+        return cardCopy;
       }
       return Object.assign({}, acc);
     });
+
+    // Fold existing loan prepayments into baseBalance before clearing prepayment history
+    // so current loan remaining balance stays accurate with zero orphaned prepayment tx references
+    let nextLoans = store.loans;
+    if (Loans && Array.isArray(store.loans)) {
+      const curSummary = Loans.getLoanSummary(store);
+      nextLoans = curSummary.items.map(function (it) {
+        const execKept = Loans.getRuleExecutedLoanStats({ transactions: keptTxs }, it.loan.linkedRuleId);
+        return Object.assign({}, it.loan, {
+          baseBalance: it.loan.isConfigured ? (it.remaining + execKept.executedTotal) : 0,
+          prepayments: []
+        });
+      });
+    }
 
     return {
       store: Object.assign({}, store, {
         accounts: accounts,
         transactions: keptTxs,
+        cardSettlements: [],
+        loans: nextLoans,
         migrations: Object.assign({}, store.migrations || {}, {
           nonFixedResetV2: new Date().toISOString()
         })
@@ -2842,8 +2950,17 @@ details.kf-details[open] summary::after {
     });
   }
 
+  function nextMonthStr(ym) {
+    const parts = String(ym || '').split('-').map(Number);
+    if (parts.length !== 2 || isNaN(parts[0]) || isNaN(parts[1])) return '';
+    const dt = new Date(parts[0], parts[1], 1); // month1 -> next month 0-indexed
+    return dt.getFullYear() + '-' + String(dt.getMonth() + 1).padStart(2, '0');
+  }
+
   /**
-   * Auto-register active monthly recurring fixed costs for current month if not yet run.
+   * Auto-register active monthly recurring fixed costs.
+   * Also catches up any skipped past months (up to 12 months) if the app was not opened
+   * for one or more months, so fixed costs, NISA/iDeCo months, and loan repayments stay accurate.
    */
   function runMonthlyRecurringRules(store, asOfDateStr) {
     const today = asOfDateStr || CardBilling.todayYMD();
@@ -2856,48 +2973,74 @@ details.kf-details[open] summary::after {
 
     const nextRules = (store.recurringRules || []).map(function (rule) {
       if (!rule || !rule.isActive) return rule;
-      if (rule.lastExecutedMonth === curMonth) return rule;
-      const runDay = Math.min(28, Math.max(1, Number(rule.dayOfMonth) || 1));
-      if (todayDay < runDay) return rule;
+      if (rule.lastExecutedMonth && rule.lastExecutedMonth >= curMonth) return rule;
 
-      // Check if already created this month for safety
-      const exists = transactions.some(function (t) {
-        return t.recurringRuleId === rule.id && String(t.date || '').startsWith(curMonth);
-      });
-      if (exists) {
-        return Object.assign({}, rule, { lastExecutedMonth: curMonth });
+      const runDay = Math.min(28, Math.max(1, Number(rule.dayOfMonth) || 1));
+
+      // Build list of candidate months from nextMonth(lastExecutedMonth) .. curMonth (max 12 months)
+      const targetMonths = [];
+      if (rule.lastExecutedMonth && /^\d{4}-\d{2}$/.test(rule.lastExecutedMonth)) {
+        let cursor = nextMonthStr(rule.lastExecutedMonth);
+        let guard = 0;
+        while (cursor && cursor <= curMonth && guard < 12) {
+          targetMonths.push(cursor);
+          cursor = nextMonthStr(cursor);
+          guard++;
+        }
+      } else {
+        targetMonths.push(curMonth);
       }
 
-      const targetReserve = rule.toReserveAccountId
-        ? accounts.find(function (a) { return a.id === rule.toReserveAccountId; })
-        : null;
-      const isReserveAlloc = Boolean(
-        targetReserve &&
-        targetReserve.type === 'reserve' &&
-        !isExternalInvestmentReserve(targetReserve.id) &&
-        targetReserve.deductBankOnDeposit !== true
-      );
+      let latestMonthDone = rule.lastExecutedMonth || '';
 
-      const tx = {
-        id: 'tx-fixed-' + curMonth + '-' + rule.id + '-' + Date.now(),
-        type: 'expense',
-        date: curMonth + '-' + String(runDay).padStart(2, '0'),
-        amount: Number(rule.amount) || 0,
-        fromAccountId: rule.fromAccountId,
-        toAccountId: rule.toReserveAccountId || undefined,
-        reserveAllocation: isReserveAlloc,
-        category: rule.category || 'その他',
-        subCategory: rule.subCategory || '',
-        minorCategory: rule.minorCategory || '',
-        description: rule.name,
-        recurringRuleId: rule.id,
-        source: 'recurring',
-        createdAt: new Date().toISOString()
-      };
-      accounts = applyTransactionToAccounts(accounts, tx, 1);
-      transactions.unshift(tx);
-      executedCount++;
-      return Object.assign({}, rule, { lastExecutedMonth: curMonth });
+      targetMonths.forEach(function (ym) {
+        if (ym === curMonth && todayDay < runDay) return;
+
+        // Check if already created for this month for safety
+        const exists = transactions.some(function (t) {
+          return t.recurringRuleId === rule.id && String(t.date || '').startsWith(ym);
+        });
+        if (exists) {
+          if (!latestMonthDone || ym > latestMonthDone) latestMonthDone = ym;
+          return;
+        }
+
+        const targetReserve = rule.toReserveAccountId
+          ? accounts.find(function (a) { return a.id === rule.toReserveAccountId; })
+          : null;
+        const isReserveAlloc = Boolean(
+          targetReserve &&
+          targetReserve.type === 'reserve' &&
+          !isExternalInvestmentReserve(targetReserve.id) &&
+          targetReserve.deductBankOnDeposit !== true
+        );
+
+        const tx = {
+          id: 'tx-fixed-' + ym + '-' + rule.id + '-' + Date.now() + '-' + executedCount,
+          type: 'expense',
+          date: ym + '-' + String(runDay).padStart(2, '0'),
+          amount: Number(rule.amount) || 0,
+          fromAccountId: rule.fromAccountId,
+          toAccountId: rule.toReserveAccountId || undefined,
+          reserveAllocation: isReserveAlloc,
+          appliedToAccounts: true,
+          category: rule.category || 'その他',
+          subCategory: rule.subCategory || '',
+          minorCategory: rule.minorCategory || '',
+          description: rule.name,
+          recurringRuleId: rule.id,
+          source: 'recurring',
+          createdAt: new Date().toISOString()
+        };
+        accounts = applyTransactionToAccounts(accounts, tx, 1);
+        transactions.unshift(tx);
+        executedCount++;
+        if (!latestMonthDone || ym > latestMonthDone) latestMonthDone = ym;
+      });
+
+      return latestMonthDone !== (rule.lastExecutedMonth || '')
+        ? Object.assign({}, rule, { lastExecutedMonth: latestMonthDone })
+        : rule;
     });
 
     return {
@@ -3107,10 +3250,60 @@ details.kf-details[open] summary::after {
   }
 
   /**
-   * Compute full-year income/expense summary strictly from Jan 1 (YYYY-01-01) to Dec 31 (YYYY-12-31).
-   * Transfers (card withdrawals, bank transfers, e-money charges) are excluded to avoid double counting.
+   * Normalize a restored JSON backup store safely without triggering destructive resets.
    */
-  function computeAnnualSummary(transactions, year) {
+  function normalizeImportedStore(rawStore, asOfDateStr) {
+    const today = asOfDateStr || CardBilling.todayYMD();
+    const def = createDefaultStore(new Date(today + 'T00:00:00'));
+    const accounts =
+      Array.isArray(rawStore.accounts) && rawStore.accounts.length > 0
+        ? rawStore.accounts.map(normalizeAccount)
+        : def.accounts;
+
+    let store = {
+      accounts: accounts,
+      transactions: Array.isArray(rawStore.transactions) ? rawStore.transactions : [],
+      recurringRules:
+        Array.isArray(rawStore.recurringRules) && rawStore.recurringRules.length > 0
+          ? rawStore.recurringRules
+          : def.recurringRules,
+      categoryGroups:
+        Array.isArray(rawStore.categoryGroups) && rawStore.categoryGroups.length > 0
+          ? rawStore.categoryGroups
+          : def.categoryGroups,
+      sinkingFunds: Array.isArray(rawStore.sinkingFunds) ? rawStore.sinkingFunds : [],
+      cardSettlements: Array.isArray(rawStore.cardSettlements) ? rawStore.cardSettlements : [],
+      investmentAccounts: Investments.normalizeInvestmentAccounts(rawStore),
+      investmentSnapshots: Array.isArray(rawStore.investmentSnapshots) ? rawStore.investmentSnapshots : [],
+      loans: Loans ? Loans.normalizeLoans(rawStore) : [],
+      migrations: Object.assign(
+        { nonFixedResetV2: new Date().toISOString(), presetBanksV3: new Date().toISOString() },
+        rawStore.migrations || {}
+      )
+    };
+
+    if (!store.migrations.reserveBankLinkV4) {
+      store = ensureReserveBankLinks(store);
+    }
+
+    // Sync card balances cleanly without unexpectedly running past auto-withdrawals during restore
+    store.accounts = store.accounts.map(function (a) {
+      if (a.type === 'credit_card') {
+        return Object.assign({}, a, {
+          balance: CardBilling.getCardSummary(a, store.transactions, today).totalUnsettled
+        });
+      }
+      return a;
+    });
+    return store;
+  }
+
+  /**
+   * Compute full-year income/expense summary strictly from Jan 1 (YYYY-01-01) to Dec 31 (YYYY-12-31).
+   * Transfers, excludeFromBudget entries, and bank-internal reserve allocations are separated/excluded
+   * from totalExpense so actual spending is never double-counted.
+   */
+  function computeAnnualSummary(transactions, year, accounts) {
     const yNum = Number(year) || new Date().getFullYear();
     const yStr = String(yNum);
     const startDate = yStr + '-01-01';
@@ -3119,6 +3312,7 @@ details.kf-details[open] summary::after {
     let income = 0;
     let fixedExpense = 0;
     let variableExpense = 0;
+    let reserveAllocTotal = 0;
     let txCount = 0;
     const catMap = {};
     const months = [];
@@ -3129,6 +3323,7 @@ details.kf-details[open] summary::after {
         income: 0,
         fixedExpense: 0,
         variableExpense: 0,
+        reserveAllocTotal: 0,
         totalExpense: 0,
         net: 0,
         count: 0
@@ -3150,6 +3345,11 @@ details.kf-details[open] summary::after {
         mObj.count += 1;
         txCount += 1;
       } else if (t.type === 'expense') {
+        if (isReserveAllocationTx(t, accounts)) {
+          reserveAllocTotal += amt;
+          mObj.reserveAllocTotal += amt;
+          return;
+        }
         if (isFixedTransaction(t)) {
           fixedExpense += amt;
           mObj.fixedExpense += amt;
@@ -3183,6 +3383,7 @@ details.kf-details[open] summary::after {
       income: income,
       fixedExpense: fixedExpense,
       variableExpense: variableExpense,
+      reserveAllocTotal: reserveAllocTotal,
       totalExpense: totalExpense,
       net: net,
       txCount: txCount,
@@ -3233,10 +3434,13 @@ details.kf-details[open] summary::after {
     createDefaultRecurringRules: createDefaultRecurringRules,
     createDefaultStore: createDefaultStore,
     isFixedTransaction: isFixedTransaction,
+    isReserveAllocationTx: isReserveAllocationTx,
+    findAutoMatchingReserve: findAutoMatchingReserve,
     resetNonFixedTransactions: resetNonFixedTransactions,
     applyTransactionToAccounts: applyTransactionToAccounts,
     runMonthlyRecurringRules: runMonthlyRecurringRules,
     normalizeAccount: normalizeAccount,
+    normalizeImportedStore: normalizeImportedStore,
     loadAndInitializeStore: loadAndInitializeStore,
     saveStore: saveStore,
     loadSettings: loadSettings,
@@ -3518,20 +3722,7 @@ details.kf-details[open] summary::after {
   }
 
   function findAutoMatchingReserve(category, subCategory, description) {
-    const reserves = (state.store.accounts || []).filter(function (a) {
-      return a.type === 'reserve' && !StoreAPI.isExternalInvestmentReserve(a.id);
-    });
-    const hay = ((subCategory || '') + ' ' + (description || '')).toLowerCase();
-    for (let i = 0; i < reserves.length; i++) {
-      const r = reserves[i];
-      const matchCat = (r.autoMatchCategory || '').trim();
-      const matchKw = (r.autoMatchKeyword || '').trim().toLowerCase();
-      if (!matchCat && !matchKw) continue;
-      const catOk = !matchCat || matchCat === category;
-      const kwOk = !matchKw || hay.includes(matchKw);
-      if (catOk && kwOk) return r;
-    }
-    return null;
+    return StoreAPI.findAutoMatchingReserve(state.store.accounts, category, subCategory, description);
   }
 
   function getDefaultFromAccountId() {
@@ -3559,6 +3750,7 @@ details.kf-details[open] summary::after {
     let income = 0;
     let fixedExpense = 0;
     let variableExpense = 0;
+    let reserveAllocTotal = 0;
     const byCategory = {};
 
     txs.forEach(function (t) {
@@ -3567,6 +3759,10 @@ details.kf-details[open] summary::after {
       if (t.type === 'income') {
         income += amt;
       } else if (t.type === 'expense') {
+        if (StoreAPI.isReserveAllocationTx(t, state.store.accounts)) {
+          reserveAllocTotal += amt;
+          return;
+        }
         if (StoreAPI.isFixedTransaction(t)) {
           fixedExpense += amt;
         } else {
@@ -3582,6 +3778,7 @@ details.kf-details[open] summary::after {
       income: income,
       fixedExpense: fixedExpense,
       variableExpense: variableExpense,
+      reserveAllocTotal: reserveAllocTotal,
       totalExpense: fixedExpense + variableExpense,
       net: income - (fixedExpense + variableExpense),
       byCategory: byCategory
@@ -3848,6 +4045,7 @@ details.kf-details[open] summary::after {
     const isInc = tx.type === 'income';
     const isTrf = tx.type === 'transfer';
     const isFixed = StoreAPI.isFixedTransaction(tx);
+    const isResAlloc = StoreAPI.isReserveAllocationTx(tx, state.store.accounts);
     const fromAcc = getAccountById(tx.fromAccountId);
     const toAcc = getAccountById(tx.toAccountId);
     const linkedAcc = tx.linkedBankAccountId ? getAccountById(tx.linkedBankAccountId) : null;
@@ -3877,6 +4075,7 @@ details.kf-details[open] summary::after {
             '</div>' +
             '<div class="kf-row-sub">' +
               (tx.excludeFromBudget ? '<span class="kf-badge kf-badge-slate" style="font-size:9.5px;margin-right:4px;">家計簿外</span>' : '') +
+              (isResAlloc ? '<span class="kf-badge kf-badge-slate" style="font-size:9.5px;margin-right:4px;">積立枠</span>' : '') +
               esc(fmtDateShort(tx.date)) +
               (tx.category ? '・' + esc(tx.category) : '') +
               (accLabel ? '・' + esc(accLabel) : '') +
@@ -3921,7 +4120,9 @@ details.kf-details[open] summary::after {
       })
       .sort(function (a, b) { return a.date < b.date ? 1 : a.date > b.date ? -1 : 0; });
 
-    const sumExp = filtered.filter(function (t) { return t.type === 'expense' && !t.excludeFromBudget; }).reduce(function (s, t) { return s + (Number(t.amount) || 0); }, 0);
+    const sumExp = filtered
+      .filter(function (t) { return t.type === 'expense' && !t.excludeFromBudget && !StoreAPI.isReserveAllocationTx(t, state.store.accounts); })
+      .reduce(function (s, t) { return s + (Number(t.amount) || 0); }, 0);
     const sumInc = filtered.filter(function (t) { return t.type === 'income' && !t.excludeFromBudget; }).reduce(function (s, t) { return s + (Number(t.amount) || 0); }, 0);
 
     const chips = [
@@ -4657,7 +4858,7 @@ details.kf-details[open] summary::after {
     const activeFixed = (state.store.recurringRules || []).filter(function (r) { return r.isActive; });
     const fixedSum = activeFixed.reduce(function (s, r) { return s + (Number(r.amount) || 0); }, 0);
     const curYear = Number(String(state.selectedMonth || '').slice(0, 4)) || Number(CardBilling.todayYMD().slice(0, 4));
-    const annPreview = StoreAPI.computeAnnualSummary(state.store.transactions, curYear);
+    const annPreview = StoreAPI.computeAnnualSummary(state.store.transactions, curYear, state.store.accounts);
 
     return (
       '<div class="kf-menu-group">' +
@@ -5244,6 +5445,7 @@ details.kf-details[open] summary::after {
                     '<input type="number" inputmode="numeric" name="initialPost" class="kf-input num" value="0"/>' +
                   '</div>' +
                 '</div>' +
+                '<div class="kf-row-sub kf-mt-8" style="white-space:normal;">※ 初期残高はカード請求額のみに反映され、今月・年間の支出には二重計上されません。</div>' +
               '</details>'
             : '') +
           '<div class="kf-row-sub" style="margin-bottom:12px;">※ 引き落とし日になると、登録口座から<strong>締め日までの累計加算分のみ</strong>を自動引き落とし＆リセットします。</div>' +
@@ -5395,8 +5597,16 @@ details.kf-details[open] summary::after {
       if (!tx) return '';
       const cats = state.store.categoryGroups || [];
       const accs = state.store.accounts || [];
+      const nonResAccs = accs.filter(function (a) { return a.type !== 'reserve'; });
+      const isCardWithdrawalTx = Boolean(tx.type === 'transfer' && tx.cardCycleKey && tx.toAccountId);
       title = '明細の編集';
       content =
+        (tx.settledCycleKey
+          ? '<div class="kf-banner kf-banner-amber" style="margin-bottom:10px;font-size:12px;">⚠️ このカード明細は引き落とし済みです。金額を変更・削除すると、差額分が引落元銀行の残高にも反映されます。</div>'
+          : '') +
+        (isCardWithdrawalTx
+          ? '<div class="kf-banner kf-banner-amber" style="margin-bottom:10px;font-size:12px;">💳 カード自動引落の明細です。削除すると引落が取り消され、銀行残高とカード未精算額が元に戻ります。</div>'
+          : '') +
         '<form id="kf-modal-tx-form">' +
           '<input type="hidden" name="id" value="' + esc(tx.id) + '"/>' +
           '<div class="kf-grid-2">' +
@@ -5452,13 +5662,49 @@ details.kf-details[open] summary::after {
                   '<div class="kf-field">' +
                     '<label>支払元</label>' +
                     '<select name="fromAccountId" class="kf-select">' +
-                      accs.filter(function (a) { return a.type !== 'reserve'; }).map(function (a) {
+                      nonResAccs.map(function (a) {
                         return '<option value="' + esc(a.id) + '" ' + (a.id === tx.fromAccountId ? 'selected' : '') + '>' + esc(a.icon + ' ' + a.name) + '</option>';
                       }).join('') +
                     '</select>' +
                   '</div>'
                 );
               })()
+            : '') +
+          (tx.type === 'income'
+            ? '<div class="kf-field">' +
+                '<label>入金先口座</label>' +
+                '<select name="toAccountId" class="kf-select">' +
+                  nonResAccs.filter(function (a) { return a.type !== 'credit_card'; }).map(function (a) {
+                    return '<option value="' + esc(a.id) + '" ' + (a.id === tx.toAccountId ? 'selected' : '') + '>' + esc(a.icon + ' ' + a.name) + '</option>';
+                  }).join('') +
+                '</select>' +
+              '</div>'
+            : '') +
+          (tx.type === 'transfer' && !isCardWithdrawalTx
+            ? '<div class="kf-grid-2">' +
+                '<div class="kf-field">' +
+                  '<label>移動元口座</label>' +
+                  '<select name="fromAccountId" class="kf-select">' +
+                    accs.map(function (a) {
+                      return '<option value="' + esc(a.id) + '" ' + (a.id === tx.fromAccountId ? 'selected' : '') + '>' + esc(a.icon + ' ' + a.name) + '</option>';
+                    }).join('') +
+                  '</select>' +
+                '</div>' +
+                '<div class="kf-field">' +
+                  '<label>移動先口座</label>' +
+                  '<select name="toAccountId" class="kf-select">' +
+                    accs.map(function (a) {
+                      return '<option value="' + esc(a.id) + '" ' + (a.id === tx.toAccountId ? 'selected' : '') + '>' + esc(a.icon + ' ' + a.name) + '</option>';
+                    }).join('') +
+                  '</select>' +
+                '</div>' +
+              '</div>'
+            : '') +
+          (tx.type !== 'transfer'
+            ? '<label style="display:flex;align-items:center;gap:8px;font-size:12.5px;font-weight:800;color:var(--text-sub);margin:6px 0 4px;">' +
+                '<input type="checkbox" name="excludeFromBudget" ' + (tx.excludeFromBudget ? 'checked' : '') + '/>' +
+                '<span>家計簿の収支合計から除外する（家計簿外）</span>' +
+              '</label>'
             : '') +
           '<div class="kf-flex-gap kf-mt-12">' +
             '<button type="submit" class="kf-btn kf-btn-primary" style="flex:1;">変更を保存</button>' +
@@ -5591,7 +5837,7 @@ details.kf-details[open] summary::after {
       const years = StoreAPI.getAvailableYears(state.store.transactions, todayY);
       const selY = years.includes(state.selectedYear) ? state.selectedYear : years[0];
       state.selectedYear = selY;
-      const ann = StoreAPI.computeAnnualSummary(state.store.transactions, selY);
+      const ann = StoreAPI.computeAnnualSummary(state.store.transactions, selY, state.store.accounts);
       const maxCatAmt = ann.byCategory.length > 0 ? Math.max(1, Math.abs(ann.byCategory[0].amount)) : 1;
 
       title = '📆 年間収支まとめ';
@@ -5629,7 +5875,9 @@ details.kf-details[open] summary::after {
               '<div class="num" style="font-size:13.5px;font-weight:800;color:#FED7AA;">' + yen(ann.variableExpense) + '</div>' +
             '</div>' +
           '</div>' +
-          '<div style="font-size:11px;opacity:0.75;margin-top:8px;">※ 振替・カード引落・チャージは二重計上防止のため除外しています</div>' +
+          '<div style="font-size:11px;opacity:0.75;margin-top:8px;">' +
+            '※ 振替・カード引落・チャージ・銀行内積立枠（' + yen(ann.reserveAllocTotal || 0) + '）は二重計上防止のため実支出から除外しています' +
+          '</div>' +
         '</div>' +
 
         // Monthly 1-12 breakdown
@@ -5948,18 +6196,23 @@ details.kf-details[open] summary::after {
         const nextRules = state.store.recurringRules.map(function (r) {
           return r.id === ruleId ? Object.assign({}, r, { fromAccountId: newAccId }) : r;
         });
-        // Update current month's fixed tx attribution cleanly without altering manual bank balances
+        // Update current month's unsettled fixed tx cleanly (reversing old account impact if applied)
+        let nextAccounts = state.store.accounts.slice();
         const nextTxs = (state.store.transactions || []).map(function (t) {
-          if (t.recurringRuleId === ruleId && String(t.date || '').startsWith(curMonth)) {
-            return Object.assign({}, t, { fromAccountId: newAccId });
+          if (t.recurringRuleId === ruleId && String(t.date || '').startsWith(curMonth) && !t.settledCycleKey) {
+            const updatedTx = Object.assign({}, t, { fromAccountId: newAccId });
+            if (t.appliedToAccounts !== false) {
+              nextAccounts = StoreAPI.applyTransactionToAccounts(nextAccounts, t, -1);
+              nextAccounts = StoreAPI.applyTransactionToAccounts(nextAccounts, updatedTx, 1);
+            }
+            return updatedTx;
           }
           return t;
         });
         // If this fixed cost targets a bank-internal reserve and the selected source is a bank,
         // keep that reserve's linkedBankAccountId aligned automatically!
-        let nextAccounts = state.store.accounts;
         if (rule.toReserveAccountId && !StoreAPI.isExternalInvestmentReserve(rule.toReserveAccountId) && acc && acc.type === 'bank') {
-          nextAccounts = state.store.accounts.map(function (a) {
+          nextAccounts = nextAccounts.map(function (a) {
             return a.id === rule.toReserveAccountId ? Object.assign({}, a, { linkedBankAccountId: newAccId }) : a;
           });
         }
@@ -5993,8 +6246,9 @@ details.kf-details[open] summary::after {
           try {
             const parsed = JSON.parse(String(reader.result));
             if (!parsed || !Array.isArray(parsed.accounts)) throw new Error('形式が不正です');
+            const normalized = StoreAPI.normalizeImportedStore(parsed, CardBilling.todayYMD());
             state.modal = null;
-            commitStore(parsed, 'バックアップから復元しました');
+            commitStore(normalized, 'バックアップから復元しました');
           } catch (err) {
             showToast('読み込みに失敗しました: ' + err.message);
           }
@@ -6326,19 +6580,73 @@ details.kf-details[open] summary::after {
         commitStore(next, '繰り上げ返済明細を削除しました');
         return;
       }
-      let nextAccounts = StoreAPI.applyTransactionToAccounts(state.store.accounts, tx, -1);
-      const nextTxs = state.store.transactions.filter(function (t) { return t.id !== id; });
-      // Sync credit card balance accurately
+
+      const today = CardBilling.todayYMD();
+      let nextAccounts = state.store.accounts.slice();
+      let nextTxs = state.store.transactions.filter(function (t) { return t.id !== id; });
+      let nextSettlements = Array.isArray(state.store.cardSettlements) ? state.store.cardSettlements.slice() : [];
+
+      // Case 1: Deleting a card-withdrawal transfer -> undo the settlement completely!
+      if (tx.type === 'transfer' && tx.cardCycleKey && tx.toAccountId) {
+        const cardId = tx.toAccountId;
+        const cycleKey = tx.cardCycleKey;
+        // Refund bank balance
+        nextAccounts = StoreAPI.applyTransactionToAccounts(nextAccounts, tx, -1);
+        // Unmark settledCycleKey on all card txs belonging to this cycle
+        nextTxs = nextTxs.map(function (t) {
+          if (t.settledCycleKey === cycleKey && (t.fromAccountId === cardId || t.linkedBankAccountId === cardId)) {
+            const copy = Object.assign({}, t);
+            delete copy.settledCycleKey;
+            delete copy.settledAt;
+            return copy;
+          }
+          return t;
+        });
+        // Remove cycleKey from card.settledCycles
+        nextAccounts = nextAccounts.map(function (a) {
+          if (a.id !== cardId) return a;
+          return Object.assign({}, a, {
+            settledCycles: (Array.isArray(a.settledCycles) ? a.settledCycles : []).filter(function (ck) { return ck !== cycleKey; })
+          });
+        });
+        nextSettlements = nextSettlements.filter(function (s) {
+          return !(s.cardId === cardId && s.closingDate === cycleKey);
+        });
+      } else if (tx.settledCycleKey) {
+        // Case 2: Deleting an ALREADY-SETTLED card expense -> reverse reserve (if any) AND refund card's linked bank!
+        const cardId = (getAccountById(tx.fromAccountId) && getAccountById(tx.fromAccountId).type === 'credit_card')
+          ? tx.fromAccountId
+          : (tx.linkedBankAccountId && getAccountById(tx.linkedBankAccountId) && getAccountById(tx.linkedBankAccountId).type === 'credit_card' ? tx.linkedBankAccountId : '');
+        const cardObj = cardId ? nextAccounts.find(function (a) { return a.id === cardId; }) : null;
+        const linkedBankId = cardObj ? cardObj.linkedBankAccountId : '';
+        nextAccounts = StoreAPI.applyTransactionToAccounts(nextAccounts, tx, -1);
+        if (linkedBankId) {
+          const refundAmt = Number(tx.amount) || 0;
+          nextAccounts = nextAccounts.map(function (a) {
+            return a.id === linkedBankId ? Object.assign({}, a, { balance: (Number(a.balance) || 0) + refundAmt }) : a;
+          });
+        }
+      } else {
+        // Case 3: Normal unsettled transaction
+        if (tx.appliedToAccounts !== false) {
+          nextAccounts = StoreAPI.applyTransactionToAccounts(nextAccounts, tx, -1);
+        }
+      }
+
+      // Sync credit card balances accurately
       nextAccounts = nextAccounts.map(function (a) {
         if (a.type === 'credit_card') {
           return Object.assign({}, a, {
-            balance: CardBilling.getCardSummary(a, nextTxs, CardBilling.todayYMD()).totalUnsettled
+            balance: CardBilling.getCardSummary(a, nextTxs, today).totalUnsettled
           });
         }
         return a;
       });
       state.modal = null;
-      commitStore(Object.assign({}, state.store, { accounts: nextAccounts, transactions: nextTxs }), '明細を削除しました');
+      commitStore(
+        Object.assign({}, state.store, { accounts: nextAccounts, transactions: nextTxs, cardSettlements: nextSettlements }),
+        tx.type === 'transfer' && tx.cardCycleKey ? 'カード引落を取り消し、銀行残高とカード未精算額を戻しました' : '明細を削除しました'
+      );
     } else if (action === 'delete-fixed') {
       const id = btn.getAttribute('data-id');
       if (!window.confirm('この固定費ルールを削除しますか？')) return;
@@ -6747,10 +7055,11 @@ details.kf-details[open] summary::after {
             date: previewSummary.lastClosedCycle.closingDate,
             amount: initClosed,
             fromAccountId: newId,
-            category: '貯金・その他積立',
+            category: '残高調整',
             subCategory: '残高調整',
             description: name + ' 初期確定残高',
-            source: 'manual',
+            excludeFromBudget: true,
+            source: 'balance-adjust',
             createdAt: new Date().toISOString()
           });
         }
@@ -6761,10 +7070,11 @@ details.kf-details[open] summary::after {
             date: today,
             amount: initPost,
             fromAccountId: newId,
-            category: '貯金・その他積立',
+            category: '残高調整',
             subCategory: '残高調整',
             description: name + ' 締め日以降初期残高',
-            source: 'manual',
+            excludeFromBudget: true,
+            source: 'balance-adjust',
             createdAt: new Date().toISOString()
           });
         }
@@ -6857,10 +7167,28 @@ details.kf-details[open] summary::after {
         amount: safeAmt,
         description: String(fd.get('description') || '').trim(),
         category: fd.get('category') ? String(fd.get('category')) : oldTx.category,
-        fromAccountId: fd.get('fromAccountId') ? String(fd.get('fromAccountId')) : oldTx.fromAccountId
+        fromAccountId: fd.get('fromAccountId') ? String(fd.get('fromAccountId')) : oldTx.fromAccountId,
+        toAccountId: fd.get('toAccountId') ? String(fd.get('toAccountId')) : oldTx.toAccountId,
+        excludeFromBudget: oldTx.type === 'transfer' ? oldTx.excludeFromBudget : (fd.get('excludeFromBudget') === 'on')
       });
-      let accs = StoreAPI.applyTransactionToAccounts(state.store.accounts, oldTx, -1);
-      accs = StoreAPI.applyTransactionToAccounts(accs, newTx, 1);
+      let accs = state.store.accounts.slice();
+      if (oldTx.appliedToAccounts !== false) {
+        accs = StoreAPI.applyTransactionToAccounts(accs, oldTx, -1);
+        accs = StoreAPI.applyTransactionToAccounts(accs, newTx, 1);
+      }
+      // If editing an ALREADY-SETTLED card expense, also reflect the amount delta on the card's linked bank!
+      if (oldTx.settledCycleKey && safeAmt !== (Number(oldTx.amount) || 0)) {
+        const delta = safeAmt - (Number(oldTx.amount) || 0);
+        const cardId = (getAccountById(oldTx.fromAccountId) && getAccountById(oldTx.fromAccountId).type === 'credit_card')
+          ? oldTx.fromAccountId
+          : (oldTx.linkedBankAccountId && getAccountById(oldTx.linkedBankAccountId) && getAccountById(oldTx.linkedBankAccountId).type === 'credit_card' ? oldTx.linkedBankAccountId : '');
+        const cardObj = cardId ? accs.find(function (a) { return a.id === cardId; }) : null;
+        if (cardObj && cardObj.linkedBankAccountId) {
+          accs = accs.map(function (a) {
+            return a.id === cardObj.linkedBankAccountId ? Object.assign({}, a, { balance: (Number(a.balance) || 0) - delta }) : a;
+          });
+        }
+      }
       const txs = state.store.transactions.map(function (t) { return t.id === id ? newTx : t; });
       // Sync loan prepayment amount if editing a loan prepayment tx
       let loans = state.store.loans;
@@ -6904,22 +7232,37 @@ details.kf-details[open] summary::after {
         ? state.store.recurringRules.map(function (r) { return r.id === id ? ruleObj : r; })
         : (state.store.recurringRules || []).concat([ruleObj]);
       const curMonth = CardBilling.todayYMD().slice(0, 7);
+      let nextAccounts = state.store.accounts.slice();
+      const targetRes = ruleObj.toReserveAccountId ? getAccountById(ruleObj.toReserveAccountId) : null;
+      const isResAlloc = Boolean(
+        targetRes &&
+        targetRes.type === 'reserve' &&
+        !StoreAPI.isExternalInvestmentReserve(targetRes.id) &&
+        targetRes.deductBankOnDeposit !== true
+      );
       const nextTxs = existing
         ? (state.store.transactions || []).map(function (t) {
-            if (t.recurringRuleId === id && String(t.date || '').startsWith(curMonth)) {
-              return Object.assign({}, t, {
+            if (t.recurringRuleId === id && String(t.date || '').startsWith(curMonth) && !t.settledCycleKey) {
+              const updatedTx = Object.assign({}, t, {
+                amount: ruleObj.amount,
+                category: ruleObj.category,
                 fromAccountId: ruleObj.fromAccountId,
                 toAccountId: ruleObj.toReserveAccountId || undefined,
+                reserveAllocation: isResAlloc,
                 description: ruleObj.name
               });
+              if (t.appliedToAccounts !== false) {
+                nextAccounts = StoreAPI.applyTransactionToAccounts(nextAccounts, t, -1);
+                nextAccounts = StoreAPI.applyTransactionToAccounts(nextAccounts, updatedTx, 1);
+              }
+              return updatedTx;
             }
             return t;
           })
         : state.store.transactions;
-      let nextAccounts = state.store.accounts;
       const srcAcc = getAccountById(ruleObj.fromAccountId);
       if (ruleObj.toReserveAccountId && !StoreAPI.isExternalInvestmentReserve(ruleObj.toReserveAccountId) && srcAcc && srcAcc.type === 'bank') {
-        nextAccounts = state.store.accounts.map(function (a) {
+        nextAccounts = nextAccounts.map(function (a) {
           return a.id === ruleObj.toReserveAccountId ? Object.assign({}, a, { linkedBankAccountId: ruleObj.fromAccountId }) : a;
         });
       }
@@ -7004,15 +7347,28 @@ details.kf-details[open] summary::after {
       items.forEach(function (it, idx) {
         const amt = Math.round(Number(it.amount) || 0);
         if (amt <= 0) return;
+        const isInc = it.type === 'income';
+        const cat = it.category || '食費';
+        const desc = it.description || cat || 'AI記帳';
+        let fromId = isInc ? undefined : (getAccountById(it.fromAccountId) ? it.fromAccountId : getDefaultFromAccountId());
+        let linkedTarget = undefined;
+        if (!isInc) {
+          const matchedRes = StoreAPI.findAutoMatchingReserve(accs, cat, '', desc);
+          if (matchedRes && fromId !== matchedRes.id) {
+            linkedTarget = fromId;
+            fromId = matchedRes.id;
+          }
+        }
         const tx = {
           id: 'tx-ai-' + Date.now() + '-' + idx,
-          type: it.type === 'income' ? 'income' : 'expense',
+          type: isInc ? 'income' : 'expense',
           date: it.date || CardBilling.todayYMD(),
           amount: amt,
-          fromAccountId: it.type === 'income' ? undefined : (getAccountById(it.fromAccountId) ? it.fromAccountId : getDefaultFromAccountId()),
-          toAccountId: it.type === 'income' ? (getAccountById(it.toAccountId) ? it.toAccountId : getDefaultBankId()) : undefined,
-          category: it.category || '食費',
-          description: it.description || it.category || 'AI記帳',
+          fromAccountId: fromId,
+          toAccountId: isInc ? (getAccountById(it.toAccountId) ? it.toAccountId : getDefaultBankId()) : undefined,
+          linkedBankAccountId: linkedTarget,
+          category: cat,
+          description: desc,
           source: 'ai',
           createdAt: new Date().toISOString()
         };

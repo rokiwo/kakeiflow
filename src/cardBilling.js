@@ -304,30 +304,31 @@
         }
 
         // 4. Create withdrawal transfer transaction for transparent ledger history
-        const withdrawalTxId = 'tx-cc-auto-' + card.id + '-' + cycleKey;
+        const baseWithdrawalId = 'tx-cc-auto-' + card.id + '-' + cycleKey;
+        const alreadyLogged = transactions.some(function (t) { return t.id === baseWithdrawalId; });
+        const withdrawalTxId = alreadyLogged
+          ? baseWithdrawalId + '-extra-' + Date.now()
+          : baseWithdrawalId;
         const withdrawalDate = manualCardId ? today : grp.cycle.paymentDate;
-        const alreadyLogged = transactions.some(function (t) { return t.id === withdrawalTxId; });
 
-        if (!alreadyLogged) {
-          transactions.unshift({
-            id: withdrawalTxId,
-            type: 'transfer',
-            date: withdrawalDate,
-            amount: grp.amount,
-            fromAccountId: bank.id,
-            toAccountId: card.id,
-            category: '振替・資金移動',
-            subCategory: 'カード引落',
-            description:
-              card.name +
-              ' 引落（' +
-              grp.cycle.closingDate.slice(5).replace('-', '/') +
-              '締め分）',
-            source: manualCardId ? 'manual' : 'auto_card',
-            cardCycleKey: cycleKey,
-            createdAt: new Date().toISOString()
-          });
-        }
+        transactions.unshift({
+          id: withdrawalTxId,
+          type: 'transfer',
+          date: withdrawalDate,
+          amount: grp.amount,
+          fromAccountId: bank.id,
+          toAccountId: card.id,
+          category: '振替・資金移動',
+          subCategory: 'カード引落',
+          description:
+            card.name +
+            ' 引落（' +
+            grp.cycle.closingDate.slice(5).replace('-', '/') +
+            '締め分' + (alreadyLogged ? '・追加' : '') + '）',
+          source: manualCardId ? 'manual' : 'auto_card',
+          cardCycleKey: cycleKey,
+          createdAt: new Date().toISOString()
+        });
 
         const record = {
           id: 'settle-' + card.id + '-' + cycleKey + '-' + Date.now(),

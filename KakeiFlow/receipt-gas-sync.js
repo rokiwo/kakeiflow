@@ -12,14 +12,7 @@
     'kakeiflow_store_data_v6'
   ];
 
-  // デフォルトのGoogleドライブフォルダ（ロッキー様用に自動作成したフォルダID）
-  const DEFAULT_DRIVE_INFO = {
-    rootFolderId: '1qZB6xuBF4HInoXqjP_oSCzVgjb5rmGZI',
-    unprocessedFolderId: '1Np2h1LTCJoG4mqZSzeEaZl9fkhtxv09S',
-    processedFolderId: '1pp4BR3MHtlzNfDQbeO_PC1cE3ijoMi7G',
-    errorFolderId: '13dlz0wo4C161Spl4babZqN8HOdRRymw0',
-    spreadsheetId: '1WAixLfhSyxNvw5UiM7tLwACKvCpPaGeDx72UqnVKclk'
-  };
+  // Drive / Spreadsheet links are populated dynamically from the connected GAS Web App response (no personal IDs hardcoded).
 
   function decodeSettings(raw) {
     if (!raw) return null;
@@ -316,17 +309,43 @@
       const accountSelect = document.getElementById('kf-gas-import-account');
       const selectedAccId = accountSelect ? accountSelect.value : 'AUTO';
 
-      const accounts = Array.isArray(store.accounts) ? store.accounts.slice() : [];
+      let accounts = Array.isArray(store.accounts) ? store.accounts.slice() : [];
+      const fallbackAcc =
+        accounts.find(function (a) { return a.id === 'acc-cash-wallet'; }) ||
+        accounts.find(function (a) { return a.type !== 'reserve'; }) ||
+        accounts[0];
+      const fallbackAccId = fallbackAcc ? fallbackAcc.id : '';
       const addedTxs = [];
 
       newTxs.forEach(function (rawTx) {
-        const fromAccId = (selectedAccId && selectedAccId !== 'AUTO') ? selectedAccId : rawTx.fromAccountId;
+        let resolvedFromId = (selectedAccId && selectedAccId !== 'AUTO') ? selectedAccId : rawTx.fromAccountId;
+        if (!accounts.some(function (a) { return a.id === resolvedFromId; })) {
+          resolvedFromId = fallbackAccId;
+        }
+
+        let finalFromId = resolvedFromId;
+        let linkedTarget = undefined;
+        // Run shared reserve auto-matching (e.g. ガソリンレシート → ガソリン積立＋支払元)
+        if (window.KFStore && typeof window.KFStore.findAutoMatchingReserve === 'function') {
+          const matchedRes = window.KFStore.findAutoMatchingReserve(
+            accounts,
+            rawTx.category,
+            rawTx.subCategory,
+            rawTx.description
+          );
+          if (matchedRes && resolvedFromId !== matchedRes.id) {
+            finalFromId = matchedRes.id;
+            linkedTarget = resolvedFromId;
+          }
+        }
+
         const tx = {
           id: rawTx.id,
           type: 'expense',
           date: rawTx.date,
           amount: rawTx.amount,
-          fromAccountId: fromAccId,
+          fromAccountId: finalFromId,
+          linkedBankAccountId: linkedTarget,
           category: rawTx.category,
           subCategory: rawTx.subCategory,
           minorCategory: rawTx.minorCategory,
@@ -334,13 +353,18 @@
           source: 'ai',
           createdAt: new Date().toISOString()
         };
-        // 残高更新
-        for (let i = 0; i < accounts.length; i++) {
-          if (accounts[i].id === fromAccId) {
-            if (accounts[i].type === 'credit_card') {
-              accounts[i].balance = (accounts[i].balance || 0) + tx.amount;
-            } else {
-              accounts[i].balance = (accounts[i].balance || 0) - tx.amount;
+
+        // 共通エンジン（KFStore.applyTransactionToAccounts）で残高更新
+        if (window.KFStore && typeof window.KFStore.applyTransactionToAccounts === 'function') {
+          accounts = window.KFStore.applyTransactionToAccounts(accounts, tx, 1);
+        } else {
+          for (let i = 0; i < accounts.length; i++) {
+            if (accounts[i].id === finalFromId) {
+              if (accounts[i].type === 'credit_card') {
+                accounts[i].balance = (accounts[i].balance || 0) + tx.amount;
+              } else {
+                accounts[i].balance = (accounts[i].balance || 0) - tx.amount;
+              }
             }
           }
         }
@@ -360,12 +384,7 @@
       const store = getKakeiStore() || { transactions: [], accounts: [] };
       const existingIds = new Set((store.transactions || []).map(function (t) { return t.id; }));
 
-      const env = (lastSyncData && lastSyncData.environment) || {
-        unprocessedFolderUrl: 'https://drive.google.com/drive/folders/' + DEFAULT_DRIVE_INFO.unprocessedFolderId,
-        processedFolderUrl: 'https://drive.google.com/drive/folders/' + DEFAULT_DRIVE_INFO.processedFolderId,
-        errorFolderUrl: 'https://drive.google.com/drive/folders/' + DEFAULT_DRIVE_INFO.errorFolderId,
-        spreadsheetUrl: 'https://docs.google.com/spreadsheets/d/' + DEFAULT_DRIVE_INFO.spreadsheetId + '/edit'
-      };
+      const env = (lastSyncData && lastSyncData.environment) || {};
 
       const summary = (lastSyncData && lastSyncData.summary) || {
         pendingCount: '-',
@@ -470,9 +489,9 @@
               '<button id="kf-gas-run-now-btn" type="button" style="background:#059669;color:#fff;border:none;border-radius:10px;padding:7px 12px;font-size:11px;font-weight:800;cursor:pointer;">▶️ 未処理フォルダを今すぐ解析（最大10枚）</button>',
             '</div>',
             '<div style="display:flex;gap:6px;flex-wrap:wrap;font-size:11px;font-weight:800;">',
-              '<a href="' + env.unprocessedFolderUrl + '" target="_blank" rel="noreferrer" style="color:#2563EB;text-decoration:none;background:#EFF6FF;padding:5px 8px;border-radius:8px;border:1px solid #BFDBFE;">📁 未処理フォルダ</a>',
-              '<a href="' + env.errorFolderUrl + '" target="_blank" rel="noreferrer" style="color:#D97706;text-decoration:none;background:#FFFBEB;padding:5px 8px;border-radius:8px;border:1px solid #FDE68A;">🚨 エラー隔離フォルダ</a>',
-              '<a href="' + env.spreadsheetUrl + '" target="_blank" rel="noreferrer" style="color:#059669;text-decoration:none;background:#ECFDF5;padding:5px 8px;border-radius:8px;border:1px solid #A7F3D0;">📊 スプレッドシート</a>',
+              env.unprocessedFolderUrl ? '<a href="' + env.unprocessedFolderUrl + '" target="_blank" rel="noreferrer" style="color:#2563EB;text-decoration:none;background:#EFF6FF;padding:5px 8px;border-radius:8px;border:1px solid #BFDBFE;">📁 未処理フォルダ</a>' : '',
+              env.errorFolderUrl ? '<a href="' + env.errorFolderUrl + '" target="_blank" rel="noreferrer" style="color:#D97706;text-decoration:none;background:#FFFBEB;padding:5px 8px;border-radius:8px;border:1px solid #FDE68A;">🚨 エラー隔離フォルダ</a>' : '',
+              env.spreadsheetUrl ? '<a href="' + env.spreadsheetUrl + '" target="_blank" rel="noreferrer" style="color:#059669;text-decoration:none;background:#ECFDF5;padding:5px 8px;border-radius:8px;border:1px solid #A7F3D0;">📊 スプレッドシート</a>' : '',
             '</div>',
           '</div>',
 
