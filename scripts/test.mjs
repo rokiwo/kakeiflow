@@ -660,4 +660,47 @@ function createMockStorage(initial = {}) {
   console.log('PASS [12]: 監査リグレッション（積立カード払い編集・マイナスカード調整・繰り上げ返済編集）');
 }
 
+// =========================================================================
+// Test 13: Annual Summary (1月1日〜12月31日 厳密集計・振替除外・月別＆カテゴリ別)
+// =========================================================================
+{
+  const txs = [
+    // Out of 2026 bounds (must be excluded from 2026, included in 2025/2027)
+    { id: 't-2025', type: 'income', date: '2025-12-31', amount: 300000, category: '給与' },
+    { id: 't-2027', type: 'expense', date: '2027-01-01', amount: 50000, category: '食費' },
+    // Strictly inside 2026 (Jan 1 & Dec 31 boundary)
+    { id: 't-jan1-inc', type: 'income', date: '2026-01-01', amount: 250000, category: '給与' },
+    { id: 't-jan-fix', type: 'expense', date: '2026-01-10', amount: 80000, category: '住宅・ローン', recurringRuleId: 'rec-1' },
+    { id: 't-jun-var', type: 'expense', date: '2026-06-15', amount: 20000, category: '食費' },
+    { id: 't-dec31-var', type: 'expense', date: '2026-12-31', amount: 15000, category: '食費' },
+    // Transfer / charge (must be excluded to prevent double counting)
+    { id: 't-trf', type: 'transfer', date: '2026-06-20', amount: 100000, category: 'カード引落' }
+  ];
+
+  const years = StoreAPI.getAvailableYears(txs, 2026);
+  assert.deepEqual(years, [2027, 2026, 2025], 'Available years sorted descending');
+
+  const ann2026 = StoreAPI.computeAnnualSummary(txs, 2026);
+  assert.equal(ann2026.startDate, '2026-01-01');
+  assert.equal(ann2026.endDate, '2026-12-31');
+  assert.equal(ann2026.income, 250000, '2026 income includes 1/1 and excludes 2025-12-31');
+  assert.equal(ann2026.fixedExpense, 80000, '2026 fixed expense');
+  assert.equal(ann2026.variableExpense, 35000, '2026 variable expense includes 12/31 and excludes 2027-01-01');
+  assert.equal(ann2026.totalExpense, 115000, '2026 total expense excludes transfer');
+  assert.equal(ann2026.net, 135000, '2026 net = income - totalExpense');
+  assert.equal(ann2026.months.length, 12);
+  assert.equal(ann2026.months[0].net, 170000, 'Jan net = 250k - 80k');
+  assert.equal(ann2026.months[5].totalExpense, 20000, 'Jun expense = 20k (transfer excluded)');
+  assert.equal(ann2026.months[11].totalExpense, 15000, 'Dec expense = 15k (12/31 included)');
+  assert.equal(ann2026.byCategory[0].name, '住宅・ローン');
+  assert.equal(ann2026.byCategory[1].name, '食費');
+  assert.equal(ann2026.byCategory[1].amount, 35000);
+
+  const ann2025 = StoreAPI.computeAnnualSummary(txs, 2025);
+  assert.equal(ann2025.income, 300000);
+  assert.equal(ann2025.net, 300000);
+
+  console.log('PASS [13]: 年間収支まとめ（1/1〜12/31 厳密集計・振替除外・月別＆カテゴリ別）');
+}
+
 console.log('\nALL TESTS PASSED!');

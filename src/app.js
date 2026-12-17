@@ -16,6 +16,7 @@
     activeTab: 'home', // 'home' | 'ledger' | 'input' | 'accounts' | 'menu'
     accountsSubTab: 'banks', // 'banks' | 'cards' | 'invest'
     selectedMonth: CardBilling.todayYMD().slice(0, 7),
+    selectedYear: Number(CardBilling.todayYMD().slice(0, 4)),
     ledgerFilter: 'all', // 'all' | 'variable' | 'fixed' | 'income' | 'card' | 'transfer'
     ledgerSearch: '',
     chartSeries: 'all', // 'all' | 'nisa_total' | 'ideco_total' | <invAccId>
@@ -713,6 +714,9 @@
           '<span>表示 ' + filtered.length + '件</span>' +
           '<span class="num">支出 ' + yen(sumExp) + (sumInc > 0 ? ' / 収入 ' + yen(sumInc) : '') + '</span>' +
         '</div>' +
+        '<div style="margin-top:8px;padding-top:8px;border-top:1px solid var(--border);display:flex;justify-content:flex-end;">' +
+          '<button type="button" class="kf-link-btn" data-action="open-annual-modal">📆 ' + esc(state.selectedMonth.slice(0, 4)) + '年の年間収支まとめ（1/1〜12/31） ›</button>' +
+        '</div>' +
       '</section>' +
       listHtml
     );
@@ -1398,6 +1402,8 @@
   function renderMenu() {
     const activeFixed = (state.store.recurringRules || []).filter(function (r) { return r.isActive; });
     const fixedSum = activeFixed.reduce(function (s, r) { return s + (Number(r.amount) || 0); }, 0);
+    const curYear = Number(String(state.selectedMonth || '').slice(0, 4)) || Number(CardBilling.todayYMD().slice(0, 4));
+    const annPreview = StoreAPI.computeAnnualSummary(state.store.transactions, curYear);
 
     return (
       '<div class="kf-menu-group">' +
@@ -1407,6 +1413,17 @@
             '<div>' +
               '<div class="kf-row-title">固定費の管理</div>' +
               '<div class="kf-row-sub">有効 ' + activeFixed.length + '件（毎月 ' + yen(fixedSum) + '）</div>' +
+            '</div>' +
+          '</div>' +
+          '<span class="kf-menu-chev">›</span>' +
+        '</button>' +
+
+        '<button type="button" class="kf-menu-item" data-action="open-annual-modal">' +
+          '<div class="kf-menu-item-left">' +
+            '<div class="kf-menu-ico">📆</div>' +
+            '<div>' +
+              '<div class="kf-row-title">年間収支まとめ（1/1〜12/31）</div>' +
+              '<div class="kf-row-sub num">' + curYear + '年 収支 ' + signedYen(annPreview.net) + '（支出 ' + yen(annPreview.totalExpense) + '）</div>' +
             '</div>' +
           '</div>' +
           '<span class="kf-menu-chev">›</span>' +
@@ -2273,6 +2290,99 @@
         '</form>';
     }
 
+    else if (m.type === 'annual-summary') {
+      const todayY = Number(CardBilling.todayYMD().slice(0, 4));
+      const years = StoreAPI.getAvailableYears(state.store.transactions, todayY);
+      const selY = years.includes(state.selectedYear) ? state.selectedYear : years[0];
+      state.selectedYear = selY;
+      const ann = StoreAPI.computeAnnualSummary(state.store.transactions, selY);
+      const maxCatAmt = ann.byCategory.length > 0 ? Math.max(1, Math.abs(ann.byCategory[0].amount)) : 1;
+
+      title = '📆 年間収支まとめ';
+      content =
+        '<div class="kf-field" style="margin-bottom:12px;">' +
+          '<label for="kf-annual-year-sel">集計年（1月1日〜12月31日）</label>' +
+          '<select id="kf-annual-year-sel" class="kf-select">' +
+            years.map(function (y) {
+              return '<option value="' + y + '" ' + (y === selY ? 'selected' : '') + '>' + y + '年（1/1〜12/31）</option>';
+            }).join('') +
+          '</select>' +
+        '</div>' +
+
+        // Hero annual totals card
+        '<div class="kf-card-hero" style="margin-bottom:14px;padding:16px;">' +
+          '<div style="font-size:11.5px;font-weight:700;opacity:0.85;">' + selY + '年1月1日〜12月31日 年間収支（収入 − 支出）</div>' +
+          '<div class="num" style="font-size:28px;font-weight:900;line-height:1.2;margin-top:4px;color:' + (ann.net >= 0 ? '#6EE7B7' : '#FDA4AF') + ';">' +
+            signedYen(ann.net) +
+          '</div>' +
+          '<div class="kf-grid-2 kf-mt-12" style="gap:8px;padding-top:12px;border-top:1px solid rgba(255,255,255,0.14);">' +
+            '<div style="min-width:0;">' +
+              '<div style="font-size:11px;opacity:0.78;">年間収入合計</div>' +
+              '<div class="num" style="font-size:15px;font-weight:900;color:#6EE7B7;">+' + yen(ann.income) + '</div>' +
+            '</div>' +
+            '<div style="min-width:0;">' +
+              '<div style="font-size:11px;opacity:0.78;">年間支出合計</div>' +
+              '<div class="num" style="font-size:15px;font-weight:900;color:#FFFFFF;">-' + yen(ann.totalExpense) + '</div>' +
+            '</div>' +
+            '<div style="min-width:0;">' +
+              '<div style="font-size:11px;opacity:0.78;">うち固定費</div>' +
+              '<div class="num" style="font-size:13.5px;font-weight:800;color:#FDE68A;">' + yen(ann.fixedExpense) + '</div>' +
+            '</div>' +
+            '<div style="min-width:0;">' +
+              '<div style="font-size:11px;opacity:0.78;">うち変動費</div>' +
+              '<div class="num" style="font-size:13.5px;font-weight:800;color:#FED7AA;">' + yen(ann.variableExpense) + '</div>' +
+            '</div>' +
+          '</div>' +
+          '<div style="font-size:11px;opacity:0.75;margin-top:8px;">※ 振替・カード引落・チャージは二重計上防止のため除外しています</div>' +
+        '</div>' +
+
+        // Monthly 1-12 breakdown
+        '<div style="font-size:13px;font-weight:900;color:var(--navy);margin-bottom:8px;">月別収支（1月〜12月・タップで明細へ）</div>' +
+        '<div class="kf-list" style="margin-bottom:14px;">' +
+          ann.months.map(function (mo) {
+            const hasData = mo.count > 0;
+            const netColor = !hasData ? 'var(--text-muted)' : (mo.net >= 0 ? 'var(--emerald)' : 'var(--rose)');
+            return (
+              '<button type="button" class="kf-row" data-action="jump-month" data-month="' + esc(mo.monthKey) + '" style="padding:10px 12px;' + (!hasData ? 'opacity:0.65;' : '') + '">' +
+                '<div class="kf-row-left" style="gap:8px;">' +
+                  '<div class="num" style="font-size:13.5px;font-weight:900;color:var(--navy);min-width:34px;">' + mo.month + '月</div>' +
+                  '<div style="min-width:0;">' +
+                    '<div class="kf-row-sub num" style="font-size:11.5px;">' +
+                      '収 ' + yen(mo.income) + ' / 支 ' + yen(mo.totalExpense) +
+                    '</div>' +
+                  '</div>' +
+                '</div>' +
+                '<div class="kf-row-right">' +
+                  '<div class="kf-row-amount num" style="font-size:13.5px;color:' + netColor + ';">' + (hasData ? signedYen(mo.net) : '¥0') + '</div>' +
+                '</div>' +
+              '</button>'
+            );
+          }).join('') +
+        '</div>' +
+
+        // Annual category breakdown
+        '<details class="kf-details" open>' +
+          '<summary>🏷️ 年間カテゴリ別支出（' + ann.byCategory.length + '費目）</summary>' +
+          '<div class="kf-mt-8">' +
+            (ann.byCategory.length === 0
+              ? '<div class="kf-empty">' + selY + '年の支出データがありません</div>'
+              : ann.byCategory.map(function (c) {
+                  const barPct = Math.max(2, Math.min(100, Math.round((Math.abs(c.amount) / maxCatAmt) * 100)));
+                  const sharePct = ann.totalExpense > 0 ? ((c.amount / ann.totalExpense) * 100).toFixed(1) : '0.0';
+                  return (
+                    '<div style="margin-bottom:9px;">' +
+                      '<div class="kf-flex-between" style="font-size:12.5px;font-weight:800;">' +
+                        '<span>' + esc(getCategoryIcon(c.name) + ' ' + c.name) + '</span>' +
+                        '<span class="num">' + yen(c.amount) + ' <span style="font-size:11px;color:var(--text-muted);font-weight:700;">(' + sharePct + '%)</span></span>' +
+                      '</div>' +
+                      '<div class="kf-progress-track"><div class="kf-progress-fill" style="width:' + barPct + '%;background:var(--orange);"></div></div>' +
+                    '</div>'
+                  );
+                }).join('')) +
+          '</div>' +
+        '</details>';
+    }
+
     else if (m.type === 'analytics') {
       const stats = computeMonthMetrics(state.selectedMonth);
       const entries = Object.keys(stats.byCategory)
@@ -2500,6 +2610,14 @@
       };
     }
 
+    const annualYearSel = document.getElementById('kf-annual-year-sel');
+    if (annualYearSel) {
+      annualYearSel.onchange = function (e) {
+        state.selectedYear = Number(e.target.value) || Number(CardBilling.todayYMD().slice(0, 4));
+        render();
+      };
+    }
+
     const fixedSourceSelects = document.querySelectorAll('.kf-fixed-source-sel');
     fixedSourceSelects.forEach(function (sel) {
       sel.onchange = function (e) {
@@ -2662,6 +2780,21 @@
       state.modal = { type: btn.getAttribute('data-modal') };
       pushNavState();
       render();
+    } else if (action === 'open-annual-modal') {
+      const yr = Number(String(state.selectedMonth || '').slice(0, 4)) || Number(CardBilling.todayYMD().slice(0, 4));
+      state.selectedYear = yr;
+      state.modal = { type: 'annual-summary' };
+      pushNavState();
+      render();
+    } else if (action === 'jump-month') {
+      const mKey = btn.getAttribute('data-month');
+      if (mKey) {
+        state.selectedMonth = mKey;
+        state.activeTab = 'ledger';
+        state.modal = null;
+        pushNavState();
+        render();
+      }
     } else if (action === 'open-account-modal') {
       state.modal = {
         type: 'account',

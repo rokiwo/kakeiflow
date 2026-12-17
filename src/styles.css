@@ -728,6 +728,21 @@ button, input, select, textarea {
   border-color: var(--orange);
 }
 
+.kf-select {
+  display: inline-block;
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 34px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5L6 6.5L11 1.5' stroke='%235B6B82' stroke-width='2' stroke-linecap='round' stroke-linejoin='round' fill='none'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 12px center;
+  background-size: 12px 8px;
+}
+
+.kf-select::picker-icon {
+  display: none;
+}
+
 .kf-amount-input-wrap {
   position: relative;
   display: flex;
@@ -1058,6 +1073,9 @@ details.kf-details[open] summary::after {
   .kf-input, .kf-select {
     padding: 9px 10px;
     font-size: 14px;
+  }
+  .kf-select {
+    padding-right: 32px;
   }
   .kf-btn {
     padding: 9px 10px;

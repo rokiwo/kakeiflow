@@ -660,6 +660,109 @@
     }
   }
 
+  /**
+   * Collect all years (descending) that have transactions, always including fallbackYear.
+   */
+  function getAvailableYears(transactions, fallbackYear) {
+    const yearSet = new Set();
+    const curY = Number(fallbackYear) || new Date().getFullYear();
+    yearSet.add(curY);
+    (transactions || []).forEach(function (t) {
+      if (!t || !t.date) return;
+      const m = /^(\d{4})-\d{2}-\d{2}/.exec(String(t.date));
+      if (m) {
+        const y = Number(m[1]);
+        if (y >= 2000 && y <= 2100) yearSet.add(y);
+      }
+    });
+    return Array.from(yearSet).sort(function (a, b) { return b - a; });
+  }
+
+  /**
+   * Compute full-year income/expense summary strictly from Jan 1 (YYYY-01-01) to Dec 31 (YYYY-12-31).
+   * Transfers (card withdrawals, bank transfers, e-money charges) are excluded to avoid double counting.
+   */
+  function computeAnnualSummary(transactions, year) {
+    const yNum = Number(year) || new Date().getFullYear();
+    const yStr = String(yNum);
+    const startDate = yStr + '-01-01';
+    const endDate = yStr + '-12-31';
+
+    let income = 0;
+    let fixedExpense = 0;
+    let variableExpense = 0;
+    let txCount = 0;
+    const catMap = {};
+    const months = [];
+    for (let m = 1; m <= 12; m++) {
+      months.push({
+        month: m,
+        monthKey: yStr + '-' + (m < 10 ? '0' + m : String(m)),
+        income: 0,
+        fixedExpense: 0,
+        variableExpense: 0,
+        totalExpense: 0,
+        net: 0,
+        count: 0
+      });
+    }
+
+    (transactions || []).forEach(function (t) {
+      if (!t || !t.date) return;
+      const d = String(t.date).slice(0, 10);
+      if (d < startDate || d > endDate) return;
+      const mIdx = Number(d.slice(5, 7)) - 1;
+      if (mIdx < 0 || mIdx > 11) return;
+      const amt = Number(t.amount) || 0;
+      const mObj = months[mIdx];
+
+      if (t.type === 'income') {
+        income += amt;
+        mObj.income += amt;
+        mObj.count += 1;
+        txCount += 1;
+      } else if (t.type === 'expense') {
+        if (isFixedTransaction(t)) {
+          fixedExpense += amt;
+          mObj.fixedExpense += amt;
+        } else {
+          variableExpense += amt;
+          mObj.variableExpense += amt;
+        }
+        mObj.count += 1;
+        txCount += 1;
+        const cat = t.category || 'その他';
+        catMap[cat] = (catMap[cat] || 0) + amt;
+      }
+    });
+
+    months.forEach(function (mObj) {
+      mObj.totalExpense = mObj.fixedExpense + mObj.variableExpense;
+      mObj.net = mObj.income - mObj.totalExpense;
+    });
+
+    const totalExpense = fixedExpense + variableExpense;
+    const net = income - totalExpense;
+    const byCategory = Object.keys(catMap)
+      .map(function (k) { return { name: k, amount: catMap[k] }; })
+      .filter(function (c) { return c.amount !== 0; })
+      .sort(function (a, b) { return b.amount - a.amount; });
+
+    return {
+      year: yNum,
+      startDate: startDate,
+      endDate: endDate,
+      income: income,
+      fixedExpense: fixedExpense,
+      variableExpense: variableExpense,
+      totalExpense: totalExpense,
+      net: net,
+      txCount: txCount,
+      months: months,
+      byCategory: byCategory
+    };
+  }
+
   return {
     STORE_KEY_PRIMARY: STORE_KEY_PRIMARY,
     STORE_KEY_LEGACY: STORE_KEY_LEGACY,
@@ -676,6 +779,8 @@
     loadAndInitializeStore: loadAndInitializeStore,
     saveStore: saveStore,
     loadSettings: loadSettings,
-    saveSettings: saveSettings
+    saveSettings: saveSettings,
+    getAvailableYears: getAvailableYears,
+    computeAnnualSummary: computeAnnualSummary
   };
 });
