@@ -105,6 +105,9 @@
   function getUnsettledCardExpenses(transactions, cardId) {
     return (transactions || []).filter(function (tx) {
       if (!tx || tx.settledCycleKey || Number(tx.amount) === 0) return false;
+      // NEVER bill a bank-internal reserve allocation (money stays inside the bank;
+      // actual card spending from the reserve is billed when spent!).
+      if (tx.reserveAllocation === true) return false;
       // Include:
       // 1) Direct card expenses (fromAccountId === cardId, type === 'expense')
       // 2) Card charges to e-money / transfers out of card (fromAccountId === cardId, type === 'transfer')
@@ -154,15 +157,20 @@
       entry.transactions.push(tx);
     });
 
-    const sortedGroups = Array.from(cycleMap.values())
+    const allGroups = Array.from(cycleMap.values())
       .map(function (grp) {
+        grp.rawAmount = grp.amount;
         grp.amount = Math.max(0, grp.amount);
         return grp;
       })
-      .filter(function (grp) { return grp.amount > 0; })
       .sort(function (a, b) {
         return a.cycle.closingDate < b.cycle.closingDate ? -1 : 1;
       });
+
+    const zeroNetDueGroups = allGroups.filter(function (grp) {
+      return grp.amount === 0 && grp.txIds.length > 0 && grp.cycle.paymentDate <= today;
+    });
+    const sortedGroups = allGroups.filter(function (grp) { return grp.amount > 0; });
 
     const dueGroups = [];
     const billedGroups = [];
@@ -217,6 +225,7 @@
       dueGroups: dueGroups,
       billedGroups: billedGroups,
       unclosedGroups: unclosedGroups,
+      zeroNetDueGroups: zeroNetDueGroups,
       dueAmount: dueAmount,
       billedAmount: billedAmount,
       closedTotalAmount: closedTotalAmount,
@@ -256,6 +265,19 @@
 
     cards.forEach(function (card) {
       const summary = getCardSummary(card, transactions, today);
+      // Cleanly mark zero-net past-due groups (e.g. canceled +¥10,000 and -¥10,000) as settled
+      // without touching bank balance or creating a ¥0 withdrawal transfer
+      if (summary.zeroNetDueGroups && summary.zeroNetDueGroups.length > 0) {
+        summary.zeroNetDueGroups.forEach(function (zGrp) {
+          const zSet = new Set(zGrp.txIds);
+          transactions = transactions.map(function (tx) {
+            if (zSet.has(tx.id)) {
+              return Object.assign({}, tx, { settledCycleKey: zGrp.cycle.cycleKey, settledAt: today });
+            }
+            return tx;
+          });
+        });
+      }
       const targetGroups = manualCardId
         ? summary.dueGroups.concat(summary.billedGroups)
         : summary.dueGroups;

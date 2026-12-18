@@ -35,6 +35,10 @@
 
   const SETTINGS_KEY_PRIMARY = 'kakeiflow_secure_settings_permanent';
   const SETTINGS_KEY_LEGACY = 'kakeiflow_secure_settings_v6';
+  const AUTO_BACKUP_KEY = 'kakeiflow_auto_backups_v1';
+  const MAX_AUTO_BACKUPS = 7;
+  const IDB_NAME = 'KakeiFlowBackupDB';
+  const IDB_STORE = 'kv';
   const SETTINGS_SEARCH_KEYS = [
     'kakeiflow_secure_settings_permanent',
     'kakeiflow_secure_settings_v6',
@@ -228,6 +232,58 @@
       investmentAccounts: Investments.defaultInvestmentAccounts(),
       investmentSnapshots: [],
       loans: Loans ? Loans.defaultLoans() : [],
+      aggregationStartDate: '',
+      profileMode: 'personal',
+      migrations: {
+        nonFixedResetV2: new Date().toISOString(),
+        presetBanksV3: new Date().toISOString(),
+        reserveBankLinkV4: new Date().toISOString()
+      }
+    };
+  }
+
+  /**
+   * Clean general-purpose starter store for sharing KakeiFlow with other people (?mode=starter).
+   * Contains ZERO personal bank names, ZERO personal fixed costs, and starts aggregation from today.
+   */
+  function createStarterStore(now) {
+    const today = CardBilling.todayYMD(now);
+    const starterCats = [
+      { id: 'cat-food', name: '食費', type: 'expense', color: '#FF7717', icon: '🍽️', subCategories: [{ id: 'sub-food-g', name: 'スーパー・食料品', minorTags: ['食材', '飲料'] }, { id: 'sub-food-o', name: '外食・カフェ', minorTags: ['ランチ', '外食', 'コンビニ'] }] },
+      { id: 'cat-daily', name: '日用品', type: 'expense', color: '#74BF93', icon: '🧴', subCategories: [{ id: 'sub-daily-c', name: '消耗品・雑貨', minorTags: ['日用品', 'ネット通販'] }] },
+      { id: 'cat-car', name: '交通・車', type: 'expense', color: '#4B5563', icon: '🚗', subCategories: [{ id: 'sub-car-g', name: 'ガソリン・交通費', minorTags: ['ガソリン', '電車・バス', '駐車場'] }] },
+      { id: 'cat-utility', name: '水道・光熱費', type: 'expense', color: '#2998D5', icon: '🚰', subCategories: [{ id: 'sub-util-a', name: '電気・ガス・水道', minorTags: ['電気代', 'ガス代', '水道代'] }] },
+      { id: 'cat-comm', name: '通信・サブスク', type: 'expense', color: '#6366F1', icon: '📱', subCategories: [{ id: 'sub-comm-p', name: 'スマホ・ネット', minorTags: ['携帯代', 'Wi-Fi', 'サブスク'] }] },
+      { id: 'cat-housing', name: '住宅・家賃', type: 'expense', color: '#2E9E6B', icon: '🏠', subCategories: [{ id: 'sub-house-r', name: '家賃・ローン', minorTags: ['家賃', '住宅ローン'] }] },
+      { id: 'cat-medical', name: '医療・保険', type: 'expense', color: '#E85C90', icon: '🩺', subCategories: [{ id: 'sub-med-h', name: '病院・薬・保険', minorTags: ['病院', '薬', '保険'] }] },
+      { id: 'cat-hobby', name: '趣味・交際費', type: 'expense', color: '#F59E0B', icon: '🎉', subCategories: [{ id: 'sub-hob-g', name: '趣味・レジャー', minorTags: ['趣味', '交際費', '旅行'] }] },
+      { id: 'cat-saving-other', name: '貯金・その他', type: 'expense', color: '#64748B', icon: '🐖', subCategories: [{ id: 'sub-sav-g', name: '積立・その他', minorTags: ['積立', 'その他'] }] },
+      { id: 'cat-invest', name: '資産形成・投資', type: 'expense', color: '#4F46E5', icon: '📈', subCategories: [{ id: 'sub-inv-n', name: 'NISA・iDeCo', minorTags: ['NISA', 'iDeCo'] }] },
+      { id: 'cat-income', name: '収入', type: 'income', color: '#059669', icon: '💴', subCategories: [{ id: 'sub-inc-s', name: '給与・賞与', minorTags: ['給与', '賞与', '臨時収入'] }] }
+    ];
+    return {
+      accounts: [
+        { id: 'acc-bank-main', name: 'メイン銀行', type: 'bank', icon: '🏦', balance: 0, color: '#059669' },
+        { id: 'acc-card-main', name: 'クレジットカード', type: 'credit_card', icon: '💳', balance: 0, linkedBankAccountId: 'acc-bank-main', closingDay: 31, paymentDay: 27, paymentMonthOffset: 1, settledCycles: [], color: '#F59E0B' },
+        { id: 'acc-cash-wallet', name: '現金（財布）', type: 'cash', icon: '👛', balance: 0, color: '#2563EB' },
+        { id: 'acc-emoney-paypay', name: 'PayPay', type: 'emoney', icon: '📱', balance: 0, color: '#EF4444' },
+        { id: 'acc-res-nisa', name: 'NISA', type: 'reserve', icon: '📈', balance: 0, deductBankOnDeposit: true, defaultCategory: '資産形成・投資', color: '#4F46E5' },
+        { id: 'acc-res-ideco', name: 'iDeCo', type: 'reserve', icon: '🛡️', balance: 0, deductBankOnDeposit: true, defaultCategory: '資産形成・投資', color: '#059669' },
+        { id: 'acc-res-other', name: '特別費積立', type: 'reserve', icon: '🐖', balance: 0, linkedBankAccountId: 'acc-bank-main', deductBankOnDeposit: false, defaultCategory: '貯金・その他', color: '#64748B' }
+      ],
+      transactions: [],
+      recurringRules: [],
+      categoryGroups: starterCats,
+      sinkingFunds: [],
+      cardSettlements: [],
+      investmentAccounts: [
+        { id: 'inv-nisa-1', name: 'NISA（積立）', group: 'nisa', mode: 'recurring', linkedRuleId: '', pastMonthsOffset: 0, pastPrincipalOffset: 0, color: '#EA580C', icon: '📈' },
+        { id: 'inv-ideco-1', name: 'iDeCo', group: 'ideco', mode: 'recurring', linkedRuleId: '', pastMonthsOffset: 0, pastPrincipalOffset: 0, color: '#059669', icon: '🛡️' }
+      ],
+      investmentSnapshots: [],
+      loans: [],
+      aggregationStartDate: today,
+      profileMode: 'starter',
       migrations: {
         nonFixedResetV2: new Date().toISOString(),
         presetBanksV3: new Date().toISOString(),
@@ -540,6 +596,11 @@
 
       targetMonths.forEach(function (ym) {
         if (ym === curMonth && todayDay < runDay) return;
+        const scheduledDate = ym + '-' + String(runDay).padStart(2, '0');
+        // Respect aggregationStartDate: do not auto-execute fixed costs scheduled before start date
+        if (store.aggregationStartDate && scheduledDate < String(store.aggregationStartDate).slice(0, 10)) {
+          return;
+        }
 
         // Check if already created for this month for safety
         const exists = transactions.some(function (t) {
@@ -626,9 +687,13 @@
   /**
    * Load store from storage (or defaults), run one-time non-fixed reset migration,
    * run monthly recurring rules, and auto-process due credit card withdrawals.
+   *
+   * SAFETY GUARANTEE: If existing saved data is found in localStorage, it is ALWAYS
+   * loaded and preserved even when `options.starterMode` (?mode=starter) is passed!
    */
-  function loadAndInitializeStore(storage, now) {
+  function loadAndInitializeStore(storage, now, options) {
     const st = storage || (typeof localStorage !== 'undefined' ? localStorage : null);
+    const opts = options || {};
     const today = CardBilling.todayYMD(now);
     let rawStore = null;
 
@@ -650,11 +715,18 @@
     let store;
     let didInitialReset = false;
     let removedNonFixedCount = 0;
+    let isFreshStarter = false;
 
     if (!rawStore) {
-      store = createDefaultStore(now);
+      if (opts.starterMode) {
+        store = createStarterStore(now);
+        isFreshStarter = true;
+      } else {
+        store = createDefaultStore(now);
+      }
     } else {
-      const def = createDefaultStore(now);
+      const isStarterProfile = rawStore.profileMode === 'starter';
+      const def = isStarterProfile ? createStarterStore(now) : createDefaultStore(now);
       const accounts =
         Array.isArray(rawStore.accounts) && rawStore.accounts.length > 0
           ? rawStore.accounts.map(normalizeAccount)
@@ -663,10 +735,9 @@
       store = {
         accounts: accounts,
         transactions: Array.isArray(rawStore.transactions) ? rawStore.transactions : [],
-        recurringRules:
-          Array.isArray(rawStore.recurringRules) && rawStore.recurringRules.length > 0
-            ? rawStore.recurringRules
-            : def.recurringRules,
+        recurringRules: Array.isArray(rawStore.recurringRules)
+          ? rawStore.recurringRules
+          : def.recurringRules,
         categoryGroups:
           Array.isArray(rawStore.categoryGroups) && rawStore.categoryGroups.length > 0
             ? rawStore.categoryGroups
@@ -676,6 +747,8 @@
         investmentAccounts: Investments.normalizeInvestmentAccounts(rawStore),
         investmentSnapshots: Array.isArray(rawStore.investmentSnapshots) ? rawStore.investmentSnapshots : [],
         loans: Loans ? Loans.normalizeLoans(rawStore) : [],
+        aggregationStartDate: typeof rawStore.aggregationStartDate === 'string' ? rawStore.aggregationStartDate : '',
+        profileMode: rawStore.profileMode || 'personal',
         migrations: Object.assign({}, rawStore.migrations || {})
       };
 
@@ -687,8 +760,8 @@
         didInitialReset = removedNonFixedCount > 0;
       }
 
-      // One-time migration: Ensure preset banks (みなと銀行, JAバンク, 三井住友銀行) exist
-      if (!store.migrations.presetBanksV3) {
+      // One-time migration: Ensure preset banks (みなと銀行, JAバンク, 三井住友銀行) exist (personal profile only)
+      if (!store.migrations.presetBanksV3 && store.profileMode !== 'starter') {
         store = ensurePresetBanks(store);
       }
 
@@ -710,10 +783,161 @@
 
     return {
       store: store,
+      isFreshStarter: isFreshStarter,
+      hadExistingData: Boolean(rawStore),
       didInitialReset: didInitialReset,
       removedNonFixedCount: removedNonFixedCount,
       autoExecutedFixedCount: recRes.executedCount,
       autoCardSettlements: cardRes.settlements
+    };
+  }
+
+  // ---------- Automatic Local + IndexedDB Backup Engine ----------
+
+  function mirrorToIndexedDB(key, value) {
+    if (typeof indexedDB === 'undefined') return;
+    try {
+      const req = indexedDB.open(IDB_NAME, 1);
+      req.onupgradeneeded = function () {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(IDB_STORE)) {
+          db.createObjectStore(IDB_STORE);
+        }
+      };
+      req.onsuccess = function () {
+        try {
+          const db = req.result;
+          const tx = db.transaction(IDB_STORE, 'readwrite');
+          tx.objectStore(IDB_STORE).put(value, key);
+          tx.oncomplete = function () { try { db.close(); } catch (e) {} };
+        } catch (e) {}
+      };
+    } catch (e) {}
+  }
+
+  function tryRecoverFromIndexedDB() {
+    if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+    return new Promise(function (resolve) {
+      try {
+        const req = indexedDB.open(IDB_NAME, 1);
+        req.onupgradeneeded = function () {
+          const db = req.result;
+          if (!db.objectStoreNames.contains(IDB_STORE)) {
+            db.createObjectStore(IDB_STORE);
+          }
+        };
+        req.onerror = function () { resolve(null); };
+        req.onsuccess = function () {
+          try {
+            const db = req.result;
+            const tx = db.transaction(IDB_STORE, 'readonly');
+            const getReq = tx.objectStore(IDB_STORE).get('latest_store');
+            getReq.onsuccess = function () {
+              const val = getReq.result || null;
+              try { db.close(); } catch (e) {}
+              resolve(val);
+            };
+            getReq.onerror = function () {
+              try { db.close(); } catch (e) {}
+              resolve(null);
+            };
+          } catch (e) {
+            resolve(null);
+          }
+        };
+      } catch (e) {
+        resolve(null);
+      }
+    });
+  }
+
+  function listAutoBackups(storage) {
+    const st = storage || (typeof localStorage !== 'undefined' ? localStorage : null);
+    if (!st) return [];
+    try {
+      const raw = st.getItem(AUTO_BACKUP_KEY);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (e) {
+      return [];
+    }
+  }
+
+  /**
+   * Save an automatic restore point (max 7 kept).
+   * If `forceLabel` is omitted, saves at most once per calendar day to avoid storage churn.
+   */
+  function saveAutoBackupSnapshot(store, storage, forceLabel) {
+    const st = storage || (typeof localStorage !== 'undefined' ? localStorage : null);
+    if (!st || !store || !Array.isArray(store.accounts)) return false;
+    try {
+      const today = CardBilling.todayYMD();
+      const list = listAutoBackups(st);
+      if (!forceLabel && list.length > 0 && list[0].dayKey === today && !list[0].isManualPoint) {
+        // Update today's snapshot in-place so latest changes are captured without bloating slots
+        list[0] = {
+          id: list[0].id,
+          dayKey: today,
+          savedAt: new Date().toISOString(),
+          label: '自動保存（' + today + '）',
+          isManualPoint: false,
+          txCount: (store.transactions || []).length,
+          store: store
+        };
+      } else {
+        list.unshift({
+          id: 'autobak-' + Date.now() + '-' + Math.floor(Math.random() * 1000),
+          dayKey: today,
+          savedAt: new Date().toISOString(),
+          label: forceLabel || ('自動保存（' + today + '）'),
+          isManualPoint: Boolean(forceLabel),
+          txCount: (store.transactions || []).length,
+          store: store
+        });
+      }
+      const trimmed = list.slice(0, MAX_AUTO_BACKUPS);
+      st.setItem(AUTO_BACKUP_KEY, JSON.stringify(trimmed));
+      return true;
+    } catch (e) {
+      // Storage quota full: trim to last 2 backups and retry once
+      try {
+        const list = listAutoBackups(st).slice(0, 2);
+        st.setItem(AUTO_BACKUP_KEY, JSON.stringify(list));
+      } catch (e2) {}
+      return false;
+    }
+  }
+
+  function buildBackupPayload(store, settings, includeSecrets) {
+    const safeSettings = Object.assign({}, settings || {});
+    if (!includeSecrets) {
+      delete safeSettings.geminiApiKey;
+    }
+    return {
+      app: 'KakeiFlow',
+      schemaVersion: 2,
+      exportedAt: new Date().toISOString(),
+      store: store,
+      settings: safeSettings
+    };
+  }
+
+  function parseBackupPayload(parsed, asOfDateStr) {
+    if (!parsed || typeof parsed !== 'object') {
+      throw new Error('バックアップJSONの形式が不正です');
+    }
+    // Support both v2 bundle ({ store, settings }) and v1 raw store ({ accounts, transactions })
+    const rawStore = (parsed.store && Array.isArray(parsed.store.accounts))
+      ? parsed.store
+      : (Array.isArray(parsed.accounts) ? parsed : null);
+    if (!rawStore) {
+      throw new Error('口座データが見つかりません');
+    }
+    const normalizedStore = normalizeImportedStore(rawStore, asOfDateStr);
+    const restoredSettings = (parsed.settings && typeof parsed.settings === 'object') ? parsed.settings : null;
+    return {
+      store: normalizedStore,
+      settings: restoredSettings
     };
   }
 
@@ -724,6 +948,8 @@
       const json = JSON.stringify(store);
       st.setItem(STORE_KEY_PRIMARY, json);
       st.setItem(STORE_KEY_LEGACY, json);
+      saveAutoBackupSnapshot(store, st);
+      mirrorToIndexedDB('latest_store', store);
       return true;
     } catch (e) {
       return false;
@@ -751,7 +977,9 @@
       monthlyBudget: 100000,
       monthlySavingsGoal: 50000,
       gasWebhookUrl: '',
-      autoRegisterFixedOnFirst: true
+      autoRegisterFixedOnFirst: true,
+      lastBackupAt: '',
+      starterWelcomeDismissed: false
     };
     if (!st) return def;
     for (let i = 0; i < SETTINGS_SEARCH_KEYS.length; i++) {
@@ -808,10 +1036,9 @@
     let store = {
       accounts: accounts,
       transactions: Array.isArray(rawStore.transactions) ? rawStore.transactions : [],
-      recurringRules:
-        Array.isArray(rawStore.recurringRules) && rawStore.recurringRules.length > 0
-          ? rawStore.recurringRules
-          : def.recurringRules,
+      recurringRules: Array.isArray(rawStore.recurringRules)
+        ? rawStore.recurringRules
+        : def.recurringRules,
       categoryGroups:
         Array.isArray(rawStore.categoryGroups) && rawStore.categoryGroups.length > 0
           ? rawStore.categoryGroups
@@ -821,6 +1048,8 @@
       investmentAccounts: Investments.normalizeInvestmentAccounts(rawStore),
       investmentSnapshots: Array.isArray(rawStore.investmentSnapshots) ? rawStore.investmentSnapshots : [],
       loans: Loans ? Loans.normalizeLoans(rawStore) : [],
+      aggregationStartDate: typeof rawStore.aggregationStartDate === 'string' ? rawStore.aggregationStartDate : '',
+      profileMode: rawStore.profileMode || 'personal',
       migrations: Object.assign(
         { nonFixedResetV2: new Date().toISOString(), presetBanksV3: new Date().toISOString() },
         rawStore.migrations || {}
@@ -844,15 +1073,20 @@
   }
 
   /**
-   * Compute full-year income/expense summary strictly from Jan 1 (YYYY-01-01) to Dec 31 (YYYY-12-31).
+   * Compute full-year income/expense summary from Jan 1 (YYYY-01-01) to Dec 31 (YYYY-12-31),
+   * respecting optional `aggregationStartDate` (YYYY-MM-DD) so pre-start setup entries are excluded.
    * Transfers, excludeFromBudget entries, and bank-internal reserve allocations are separated/excluded
    * from totalExpense so actual spending is never double-counted.
    */
-  function computeAnnualSummary(transactions, year, accounts) {
+  function computeAnnualSummary(transactions, year, accounts, aggregationStartDate) {
     const yNum = Number(year) || new Date().getFullYear();
     const yStr = String(yNum);
     const startDate = yStr + '-01-01';
     const endDate = yStr + '-12-31';
+    const startFilter = aggregationStartDate && /^\d{4}-\d{2}-\d{2}$/.test(String(aggregationStartDate).slice(0, 10))
+      ? String(aggregationStartDate).slice(0, 10)
+      : '';
+    const effectiveStartDate = (startFilter && startFilter > startDate) ? startFilter : startDate;
 
     let income = 0;
     let fixedExpense = 0;
@@ -878,7 +1112,7 @@
     (transactions || []).forEach(function (t) {
       if (!t || !t.date || t.excludeFromBudget) return;
       const d = String(t.date).slice(0, 10);
-      if (d < startDate || d > endDate) return;
+      if (d < effectiveStartDate || d > endDate) return;
       const mIdx = Number(d.slice(5, 7)) - 1;
       if (mIdx < 0 || mIdx > 11) return;
       const amt = Number(t.amount) || 0;
@@ -924,6 +1158,7 @@
     return {
       year: yNum,
       startDate: startDate,
+      effectiveStartDate: effectiveStartDate,
       endDate: endDate,
       income: income,
       fixedExpense: fixedExpense,
@@ -978,6 +1213,7 @@
     createDefaultAccounts: createDefaultAccounts,
     createDefaultRecurringRules: createDefaultRecurringRules,
     createDefaultStore: createDefaultStore,
+    createStarterStore: createStarterStore,
     isFixedTransaction: isFixedTransaction,
     isReserveAllocationTx: isReserveAllocationTx,
     findAutoMatchingReserve: findAutoMatchingReserve,
@@ -988,6 +1224,11 @@
     normalizeImportedStore: normalizeImportedStore,
     loadAndInitializeStore: loadAndInitializeStore,
     saveStore: saveStore,
+    listAutoBackups: listAutoBackups,
+    saveAutoBackupSnapshot: saveAutoBackupSnapshot,
+    tryRecoverFromIndexedDB: tryRecoverFromIndexedDB,
+    buildBackupPayload: buildBackupPayload,
+    parseBackupPayload: parseBackupPayload,
     loadSettings: loadSettings,
     saveSettings: saveSettings,
     getAvailableYears: getAvailableYears,

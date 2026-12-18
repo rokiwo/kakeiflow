@@ -288,6 +288,19 @@
 
   // ---------- Monthly Metrics ----------
 
+  function isBeforeStartDate(dateStr) {
+    const start = state.store && state.store.aggregationStartDate;
+    if (!start) return false;
+    return String(dateStr || '').slice(0, 10) < String(start).slice(0, 10);
+  }
+
+  function fmtYmdJP(ymd) {
+    if (!ymd || String(ymd).length < 10) return '未設定（全期間）';
+    const p = String(ymd).slice(0, 10).split('-').map(Number);
+    if (p.length !== 3 || p.some(isNaN)) return String(ymd);
+    return p[0] + '年' + p[1] + '月' + p[2] + '日';
+  }
+
   function computeMonthMetrics(monthStr) {
     const txs = (state.store.transactions || []).filter(function (t) {
       return t && String(t.date || '').startsWith(monthStr);
@@ -299,7 +312,7 @@
     const byCategory = {};
 
     txs.forEach(function (t) {
-      if (t.excludeFromBudget) return;
+      if (t.excludeFromBudget || isBeforeStartDate(t.date)) return;
       const amt = Number(t.amount) || 0;
       if (t.type === 'income') {
         income += amt;
@@ -394,6 +407,27 @@
 
     let html = '';
 
+    // 0. Starter mode welcome guide (only shown to brand-new ?mode=starter users until dismissed)
+    if (state.store.profileMode === 'starter' && !state.settings.starterWelcomeDismissed) {
+      html +=
+        '<section class="kf-card" style="background:linear-gradient(145deg,#FFF7ED 0%,#FFFFFF 75%);border:1.5px solid #FDBA74;">' +
+          '<div class="kf-flex-between" style="margin-bottom:6px;">' +
+            '<div class="kf-sec-title" style="color:#9A3412;">👋 KakeiFlowへようこそ！かんたん初期設定</div>' +
+            '<button type="button" class="kf-link-btn" style="color:var(--text-muted);" data-action="dismiss-starter-welcome">閉じる ✕</button>' +
+          '</div>' +
+          '<div class="kf-row-sub" style="white-space:normal;line-height:1.55;margin-bottom:10px;">' +
+            '① 下の銀行・財布をタップして<strong>今の残高</strong>を入力<br/>' +
+            '② <strong>メニュー → 固定費の管理</strong>で毎月の固定費を登録<br/>' +
+            '③ <strong>集計開始日</strong>（現在 ' + esc(fmtYmdJP(state.store.aggregationStartDate)) + '〜）に合わせて集計スタート！<br/>' +
+            '※ データはこのスマホ内に自動保存＆自動バックアップされます。' +
+          '</div>' +
+          '<div class="kf-grid-2">' +
+            '<button type="button" class="kf-btn kf-btn-primary kf-btn-sm" data-action="open-modal" data-modal="start-date">🗓️ 集計開始日を設定</button>' +
+            '<button type="button" class="kf-btn kf-btn-outline kf-btn-sm" data-action="open-modal" data-modal="backup">💾 バックアップ確認</button>' +
+          '</div>' +
+        '</section>';
+    }
+
     // 1. Friday valuation reminder banner (only on Friday if unrecorded)
     if (inv.needsFridayPrompt) {
       html +=
@@ -414,6 +448,11 @@
         '<div style="font-size:11.5px;color:rgba(255,255,255,0.78);margin-top:4px;" class="num">' +
           '🏦 銀行 ' + yen(bankTotal) + ' ＋ 📈 NISA ' + yen(inv.nisaTotal.value) + '（iDeCoは別枠）' +
         '</div>' +
+        (state.store.aggregationStartDate
+          ? '<div style="margin-top:8px;">' +
+              '<button type="button" data-action="open-modal" data-modal="start-date" style="background:rgba(255,255,255,0.14);border:1px solid rgba(255,255,255,0.22);color:#FDE68A;border-radius:999px;padding:3px 10px;font-size:11px;font-weight:800;cursor:pointer;">🗓️ 集計開始：' + esc(state.store.aggregationStartDate.replace(/-/g, '/')) + '〜</button>' +
+            '</div>'
+          : '') +
         '<div class="kf-hero-grid">' +
           '<div>' +
             '<div class="kf-hero-stat-label">今月の支出</div>' +
@@ -591,6 +630,7 @@
     const isTrf = tx.type === 'transfer';
     const isFixed = StoreAPI.isFixedTransaction(tx);
     const isResAlloc = StoreAPI.isReserveAllocationTx(tx, state.store.accounts);
+    const isPreStart = isBeforeStartDate(tx.date);
     const fromAcc = getAccountById(tx.fromAccountId);
     const toAcc = getAccountById(tx.toAccountId);
     const linkedAcc = tx.linkedBankAccountId ? getAccountById(tx.linkedBankAccountId) : null;
@@ -619,6 +659,7 @@
               (tx.settledCycleKey ? ' <span class="kf-badge kf-badge-emerald" style="font-size:9.5px;">引落済</span>' : '') +
             '</div>' +
             '<div class="kf-row-sub">' +
+              (isPreStart ? '<span class="kf-badge kf-badge-slate" style="font-size:9.5px;margin-right:4px;">開始前</span>' : '') +
               (tx.excludeFromBudget ? '<span class="kf-badge kf-badge-slate" style="font-size:9.5px;margin-right:4px;">家計簿外</span>' : '') +
               (isResAlloc ? '<span class="kf-badge kf-badge-slate" style="font-size:9.5px;margin-right:4px;">積立枠</span>' : '') +
               esc(fmtDateShort(tx.date)) +
@@ -666,9 +707,11 @@
       .sort(function (a, b) { return a.date < b.date ? 1 : a.date > b.date ? -1 : 0; });
 
     const sumExp = filtered
-      .filter(function (t) { return t.type === 'expense' && !t.excludeFromBudget && !StoreAPI.isReserveAllocationTx(t, state.store.accounts); })
+      .filter(function (t) { return t.type === 'expense' && !t.excludeFromBudget && !isBeforeStartDate(t.date) && !StoreAPI.isReserveAllocationTx(t, state.store.accounts); })
       .reduce(function (s, t) { return s + (Number(t.amount) || 0); }, 0);
-    const sumInc = filtered.filter(function (t) { return t.type === 'income' && !t.excludeFromBudget; }).reduce(function (s, t) { return s + (Number(t.amount) || 0); }, 0);
+    const sumInc = filtered
+      .filter(function (t) { return t.type === 'income' && !t.excludeFromBudget && !isBeforeStartDate(t.date); })
+      .reduce(function (s, t) { return s + (Number(t.amount) || 0); }, 0);
 
     const chips = [
       { key: 'all', label: 'すべて' },
@@ -1403,9 +1446,23 @@
     const activeFixed = (state.store.recurringRules || []).filter(function (r) { return r.isActive; });
     const fixedSum = activeFixed.reduce(function (s, r) { return s + (Number(r.amount) || 0); }, 0);
     const curYear = Number(String(state.selectedMonth || '').slice(0, 4)) || Number(CardBilling.todayYMD().slice(0, 4));
-    const annPreview = StoreAPI.computeAnnualSummary(state.store.transactions, curYear, state.store.accounts);
+    const annPreview = StoreAPI.computeAnnualSummary(state.store.transactions, curYear, state.store.accounts, state.store.aggregationStartDate);
+    const autoBackups = StoreAPI.listAutoBackups();
+    const lastBackupAt = state.settings.lastBackupAt || '';
+    const daysSinceBackup = lastBackupAt
+      ? Math.floor((Date.now() - new Date(lastBackupAt).getTime()) / (1000 * 60 * 60 * 24))
+      : null;
+    const needsBackupReminder =
+      (state.store.transactions || []).length >= 5 &&
+      (daysSinceBackup === null || daysSinceBackup >= 14);
 
     return (
+      (needsBackupReminder
+        ? '<div class="kf-banner kf-banner-amber" style="margin-bottom:12px;">' +
+            '<div style="font-size:12px;">🛡️ ' + (lastBackupAt ? '前回のバックアップから ' + daysSinceBackup + '日 経っています' : '大切なデータのバックアップを保存しておきましょう') + '</div>' +
+            '<button type="button" class="kf-btn kf-btn-navy kf-btn-sm" data-action="open-modal" data-modal="backup">保存</button>' +
+          '</div>'
+        : '') +
       '<div class="kf-menu-group">' +
         '<button type="button" class="kf-menu-item" data-action="open-modal" data-modal="fixed-list">' +
           '<div class="kf-menu-item-left">' +
@@ -1424,6 +1481,17 @@
             '<div>' +
               '<div class="kf-row-title">年間収支まとめ（1/1〜12/31）</div>' +
               '<div class="kf-row-sub num">' + curYear + '年 収支 ' + signedYen(annPreview.net) + '（支出 ' + yen(annPreview.totalExpense) + '）</div>' +
+            '</div>' +
+          '</div>' +
+          '<span class="kf-menu-chev">›</span>' +
+        '</button>' +
+
+        '<button type="button" class="kf-menu-item" data-action="open-modal" data-modal="start-date">' +
+          '<div class="kf-menu-item-left">' +
+            '<div class="kf-menu-ico">🗓️</div>' +
+            '<div>' +
+              '<div class="kf-row-title">家計簿の集計開始日</div>' +
+              '<div class="kf-row-sub">' + (state.store.aggregationStartDate ? esc(fmtYmdJP(state.store.aggregationStartDate)) + '〜（それ以前は集計除外）' : '未設定（全期間を集計）') + '</div>' +
             '</div>' +
           '</div>' +
           '<span class="kf-menu-chev">›</span>' +
@@ -1479,8 +1547,8 @@
           '<div class="kf-menu-item-left">' +
             '<div class="kf-menu-ico">📤</div>' +
             '<div>' +
-              '<div class="kf-row-title">CSV出力・データバックアップ</div>' +
-              '<div class="kf-row-sub">バックアップ保存・復元</div>' +
+              '<div class="kf-row-title">バックアップ・復元・友達へ共有</div>' +
+              '<div class="kf-row-sub">自動保存 ' + autoBackups.length + '件' + (lastBackupAt ? ' ／ 最終JSON ' + lastBackupAt.slice(0, 10) : ' ／ まだJSON未保存') + '</div>' +
             '</div>' +
           '</div>' +
           '<span class="kf-menu-chev">›</span>' +
@@ -2382,13 +2450,19 @@
       const years = StoreAPI.getAvailableYears(state.store.transactions, todayY);
       const selY = years.includes(state.selectedYear) ? state.selectedYear : years[0];
       state.selectedYear = selY;
-      const ann = StoreAPI.computeAnnualSummary(state.store.transactions, selY, state.store.accounts);
+      const ann = StoreAPI.computeAnnualSummary(state.store.transactions, selY, state.store.accounts, state.store.aggregationStartDate);
       const maxCatAmt = ann.byCategory.length > 0 ? Math.max(1, Math.abs(ann.byCategory[0].amount)) : 1;
+      const rangeLabel = ann.effectiveStartDate > ann.endDate
+        ? selY + '年（集計開始日 ' + fmtYmdJP(state.store.aggregationStartDate) + ' より前のため対象外）'
+        : fmtYmdJP(ann.effectiveStartDate) + '〜12月31日';
 
       title = '📆 年間収支まとめ';
       content =
-        '<div class="kf-field" style="margin-bottom:12px;">' +
-          '<label for="kf-annual-year-sel">集計年（1月1日〜12月31日）</label>' +
+        '<div class="kf-field" style="margin-bottom:10px;">' +
+          '<div class="kf-flex-between" style="margin-bottom:4px;">' +
+            '<label for="kf-annual-year-sel" style="margin:0;">集計年（1月1日〜12月31日）</label>' +
+            '<button type="button" class="kf-link-btn" data-action="open-modal" data-modal="start-date">🗓️ 開始日設定 ›</button>' +
+          '</div>' +
           '<select id="kf-annual-year-sel" class="kf-select">' +
             years.map(function (y) {
               return '<option value="' + y + '" ' + (y === selY ? 'selected' : '') + '>' + y + '年（1/1〜12/31）</option>';
@@ -2398,7 +2472,7 @@
 
         // Hero annual totals card
         '<div class="kf-card-hero" style="margin-bottom:14px;padding:16px;">' +
-          '<div style="font-size:11.5px;font-weight:700;opacity:0.85;">' + selY + '年1月1日〜12月31日 年間収支（収入 − 支出）</div>' +
+          '<div style="font-size:11.5px;font-weight:700;opacity:0.85;">' + esc(rangeLabel) + ' 年間収支（収入 − 支出）</div>' +
           '<div class="num" style="font-size:28px;font-weight:900;line-height:1.2;margin-top:4px;color:' + (ann.net >= 0 ? '#6EE7B7' : '#FDA4AF') + ';">' +
             signedYen(ann.net) +
           '</div>' +
@@ -2557,16 +2631,90 @@
         '</form>';
     }
 
-    else if (m.type === 'backup') {
-      title = '📤 CSV出力・データバックアップ';
+    else if (m.type === 'start-date') {
+      const today = CardBilling.todayYMD();
+      const todayParsed = CardBilling.parseYMD(today);
+      const nextMonth = CardBilling.addMonths(todayParsed.year, todayParsed.month, 1);
+      const nextMonthFirst = CardBilling.formatYMD(nextMonth.year, nextMonth.month, 1);
+      const nextYearFirst = (todayParsed.year + 1) + '-01-01';
+      const curStart = state.store.aggregationStartDate || '';
+
+      title = '🗓️ 家計簿の集計開始日';
       content =
-        '<div class="kf-list">' +
-          '<button type="button" class="kf-btn kf-btn-emerald kf-btn-block" data-action="export-csv">📊 明細をCSVダウンロード</button>' +
-          '<button type="button" class="kf-btn kf-btn-navy kf-btn-block" data-action="export-json">💾 全データをJSONバックアップ</button>' +
+        '<div class="kf-row-sub" style="margin-bottom:12px;white-space:normal;line-height:1.55;">' +
+          '初期設定や準備中に入力した明細が収支に混ざらないよう、<strong>指定した日付以降だけ</strong>を「今月の支出」「支出分析」「年間収支まとめ」に集計します。<br/>' +
+          '※ 口座残高やカード引落の計算には影響しません（明細自体は消えずに「開始前」と表示されます）。' +
+        '</div>' +
+        '<form id="kf-modal-start-date-form">' +
+          '<div class="kf-field">' +
+            '<label>集計開始日（空欄で全期間集計）</label>' +
+            '<input type="date" id="kf-start-date-input" name="aggregationStartDate" class="kf-input" value="' + esc(curStart) + '"/>' +
+          '</div>' +
+          '<div class="kf-grid-2" style="margin-bottom:12px;">' +
+            '<button type="button" class="kf-btn kf-btn-soft kf-btn-sm" data-action="fill-input" data-target="kf-start-date-input" data-val="' + esc(today) + '">今日（' + esc(today.slice(5).replace('-', '/')) + '）から</button>' +
+            '<button type="button" class="kf-btn kf-btn-soft kf-btn-sm" data-action="fill-input" data-target="kf-start-date-input" data-val="' + esc(nextMonthFirst) + '">来月1日（' + esc(nextMonthFirst.slice(5).replace('-', '/')) + '）から</button>' +
+            '<button type="button" class="kf-btn kf-btn-soft kf-btn-sm" data-action="fill-input" data-target="kf-start-date-input" data-val="' + esc(nextYearFirst) + '">来年1/1から</button>' +
+            '<button type="button" class="kf-btn kf-btn-outline kf-btn-sm" data-action="fill-input" data-target="kf-start-date-input" data-val="">解除（全期間）</button>' +
+          '</div>' +
+          '<button type="submit" class="kf-btn kf-btn-primary kf-btn-block">集計開始日を保存する</button>' +
+        '</form>';
+    }
+
+    else if (m.type === 'backup') {
+      const autoBackups = StoreAPI.listAutoBackups();
+      const lastBak = state.settings.lastBackupAt ? state.settings.lastBackupAt.slice(0, 16).replace('T', ' ') : '未保存';
+      const shareUrl = 'https://rokiwo.github.io/kakeiflow/?mode=starter';
+      const canWebShare = typeof navigator !== 'undefined' && typeof navigator.share === 'function';
+
+      title = '📤 バックアップ・復元・共有';
+      content =
+        '<div style="background:var(--surface-soft);border:1px solid var(--border);border-radius:12px;padding:10px 12px;margin-bottom:12px;font-size:12px;line-height:1.55;">' +
+          '<div>🛡️ <strong>自動二重保護</strong>：端末内（localStorage ＋ IndexedDB）に常時自動保存＋最大7件の自動復元ポイントを保持しています。</div>' +
+          '<div class="kf-row-sub kf-mt-8">最終JSONバックアップ：<strong class="num" style="color:var(--navy);">' + esc(lastBak) + '</strong></div>' +
+        '</div>' +
+        '<div class="kf-list" style="margin-bottom:12px;">' +
+          '<button type="button" class="kf-btn kf-btn-navy kf-btn-block" data-action="export-json">💾 バックアップファイルを保存（JSON）</button>' +
+          (canWebShare
+            ? '<button type="button" class="kf-btn kf-btn-indigo kf-btn-block" data-action="share-json">📤 Googleドライブ・iCloud・LINE等に送る</button>'
+            : '') +
           '<label class="kf-btn kf-btn-outline kf-btn-block" style="cursor:pointer;">' +
             '📂 バックアップJSONから復元' +
             '<input type="file" id="kf-import-json" accept="application/json" style="display:none;"/>' +
           '</label>' +
+          '<button type="button" class="kf-btn kf-btn-emerald kf-btn-block" data-action="export-csv">📊 明細をCSVダウンロード</button>' +
+        '</div>' +
+
+        // Auto-backup history restore points
+        '<details class="kf-details" style="margin-bottom:12px;">' +
+          '<summary>🕒 自動バックアップ履歴から復元（' + autoBackups.length + '件）</summary>' +
+          '<div class="kf-list kf-mt-8">' +
+            (autoBackups.length === 0
+              ? '<div class="kf-empty">自動バックアップはまだありません</div>'
+              : autoBackups.map(function (b) {
+                  const dtStr = String(b.savedAt || '').slice(0, 16).replace('T', ' ');
+                  return (
+                    '<div class="kf-row" style="cursor:default;padding:9px 10px;">' +
+                      '<div style="min-width:0;">' +
+                        '<div class="kf-row-title" style="font-size:12.5px;">' + esc(b.label || '自動保存') + '</div>' +
+                        '<div class="kf-row-sub num">' + esc(dtStr) + '・明細 ' + (b.txCount || 0) + '件</div>' +
+                      '</div>' +
+                      '<button type="button" class="kf-btn kf-btn-soft kf-btn-sm" data-action="restore-auto-backup" data-bakid="' + esc(b.id) + '">復元</button>' +
+                    '</div>'
+                  );
+                }).join('')) +
+          '</div>' +
+        '</details>' +
+
+        // Friend share starter URL
+        '<div style="background:linear-gradient(145deg,#FFF7ED 0%,#FFFFFF 80%);border:1.5px solid #FED7AA;border-radius:12px;padding:12px;">' +
+          '<div style="font-size:12.5px;font-weight:900;color:#9A3412;margin-bottom:4px;">🔗 他の人に使ってもらう用URL（初期データ版）</div>' +
+          '<div class="kf-row-sub" style="white-space:normal;line-height:1.45;margin-bottom:8px;">' +
+            'このURLから開くと<strong>空の初期状態（汎用口座のみ・個人データなし）</strong>でスタートします。あなたのデータとは完全に別管理され、消えることはありません。' +
+          '</div>' +
+          '<div class="kf-flex-gap">' +
+            '<input type="text" readonly id="kf-share-url-input" class="kf-input" style="flex:1;font-size:11.5px;min-height:38px;padding:6px 8px;" value="' + esc(shareUrl) + '"/>' +
+            '<button type="button" class="kf-btn kf-btn-primary kf-btn-sm" data-action="copy-share-url">コピー</button>' +
+          '</div>' +
         '</div>';
     }
 
@@ -2790,10 +2938,17 @@
         reader.onload = function () {
           try {
             const parsed = JSON.parse(String(reader.result));
-            if (!parsed || !Array.isArray(parsed.accounts)) throw new Error('形式が不正です');
-            const normalized = StoreAPI.normalizeImportedStore(parsed, CardBilling.todayYMD());
+            const restored = StoreAPI.parseBackupPayload(parsed, CardBilling.todayYMD());
+            // Save a pre-restore automatic snapshot so accidental imports can be rolled back in 1 tap!
+            StoreAPI.saveAutoBackupSnapshot(state.store, undefined, '復元前の自動保存');
+            if (restored.settings) {
+              state.settings = Object.assign({}, state.settings, restored.settings, {
+                geminiApiKey: state.settings.geminiApiKey || restored.settings.geminiApiKey || ''
+              });
+              StoreAPI.saveSettings(state.settings);
+            }
             state.modal = null;
-            commitStore(normalized, 'バックアップから復元しました');
+            commitStore(restored.store, 'バックアップから復元しました');
           } catch (err) {
             showToast('読み込みに失敗しました: ' + err.message);
           }
@@ -3209,15 +3364,44 @@
       commitStore(next, 'カテゴリを削除しました');
     } else if (action === 'confirm-reset-non-fixed') {
       const ok = window.confirm(
-        '固定費（固定費ルールと固定費明細）だけを残して、収入・変動支出の明細をすべて消去します。よろしいですか？'
+        '固定費（固定費ルールと固定費明細）だけを残して、収入・変動支出の明細をすべて消去します。よろしいですか？\n（※実行前の状態は自動バックアップに保存されます）'
       );
       if (!ok) return;
+      StoreAPI.saveAutoBackupSnapshot(state.store, undefined, 'リセット前の自動保存');
       const res = StoreAPI.resetNonFixedTransactions(state.store, CardBilling.todayYMD());
       commitStore(res.store, '固定費以外の ' + res.removedCount + '件 をリセットしました');
+    } else if (action === 'dismiss-starter-welcome') {
+      commitSettings(Object.assign({}, state.settings, { starterWelcomeDismissed: true }));
+    } else if (action === 'restore-auto-backup') {
+      const bakId = btn.getAttribute('data-bakid');
+      const list = StoreAPI.listAutoBackups();
+      const target = list.find(function (b) { return b.id === bakId; });
+      if (!target || !target.store) return;
+      if (!window.confirm('「' + (target.label || '自動保存') + '」時点のデータに復元しますか？\n（※現在の状態も復元前ポイントとして保存されます）')) return;
+      StoreAPI.saveAutoBackupSnapshot(state.store, undefined, '自動復元前の退避');
+      const normalized = StoreAPI.normalizeImportedStore(target.store, CardBilling.todayYMD());
+      state.modal = null;
+      commitStore(normalized, '自動バックアップから復元しました');
+    } else if (action === 'copy-share-url') {
+      const urlInput = document.getElementById('kf-share-url-input');
+      const shareUrl = urlInput ? urlInput.value : 'https://rokiwo.github.io/kakeiflow/?mode=starter';
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(shareUrl).then(function () {
+          showToast('🔗 友達用URLをコピーしました');
+        }).catch(function () {
+          if (urlInput) { urlInput.select(); document.execCommand('copy'); }
+          showToast('🔗 友達用URLをコピーしました');
+        });
+      } else {
+        if (urlInput) { urlInput.select(); try { document.execCommand('copy'); } catch (err) {} }
+        showToast('🔗 友達用URLをコピーしました');
+      }
     } else if (action === 'export-csv') {
       exportCSV();
     } else if (action === 'export-json') {
       exportJSON();
+    } else if (action === 'share-json') {
+      shareJSONBackup();
     }
   }
 
@@ -3848,6 +4032,18 @@
       const fd = new FormData(form);
       runAiTextInput(String(fd.get('prompt') || '').trim());
     }
+
+    else if (formId === 'kf-modal-start-date-form') {
+      const fd = new FormData(form);
+      const raw = String(fd.get('aggregationStartDate') || '').trim();
+      const valid = /^\d{4}-\d{2}-\d{2}$/.test(raw) ? raw : '';
+      const nextStore = Object.assign({}, state.store, { aggregationStartDate: valid });
+      state.modal = null;
+      commitStore(
+        nextStore,
+        valid ? ('🗓️ 集計開始日を ' + fmtYmdJP(valid) + '〜 に設定しました') : '🗓️ 集計開始日を解除しました（全期間集計）'
+      );
+    }
   }
 
   // ---------- Optional Gemini AI Text Input ----------
@@ -3968,15 +4164,52 @@
   }
 
   function exportJSON() {
-    const json = JSON.stringify(state.store, null, 2);
-    downloadBlob(new Blob([json], { type: 'application/json' }), 'kakeiflow_backup_' + CardBilling.todayYMD() + '.json');
-    showToast('バックアップJSONを保存しました');
+    const payload = StoreAPI.buildBackupPayload(state.store, state.settings, false);
+    const json = JSON.stringify(payload, null, 2);
+    const filename = 'kakeiflow_backup_' + CardBilling.todayYMD() + '.json';
+    downloadBlob(new Blob([json], { type: 'application/json' }), filename);
+    const nextSettings = Object.assign({}, state.settings, { lastBackupAt: new Date().toISOString() });
+    state.settings = nextSettings;
+    StoreAPI.saveSettings(nextSettings);
+    render();
+    showToast('💾 バックアップJSONを保存しました');
+  }
+
+  async function shareJSONBackup() {
+    const payload = StoreAPI.buildBackupPayload(state.store, state.settings, false);
+    const json = JSON.stringify(payload, null, 2);
+    const filename = 'kakeiflow_backup_' + CardBilling.todayYMD() + '.json';
+    try {
+      const file = new File([json], filename, { type: 'application/json' });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        await navigator.share({
+          title: 'KakeiFlow バックアップ',
+          text: 'KakeiFlowの家計簿データバックアップ（' + CardBilling.todayYMD() + '）',
+          files: [file]
+        });
+        const nextSettings = Object.assign({}, state.settings, { lastBackupAt: new Date().toISOString() });
+        state.settings = nextSettings;
+        StoreAPI.saveSettings(nextSettings);
+        render();
+        showToast('📤 バックアップを共有・保存しました');
+        return;
+      }
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+    }
+    exportJSON();
   }
 
   // ---------- Bootstrap ----------
 
   function init() {
-    const res = StoreAPI.loadAndInitializeStore();
+    let starterMode = false;
+    try {
+      const params = new URLSearchParams(window.location.search || '');
+      starterMode = params.get('mode') === 'starter';
+    } catch (err) {}
+
+    const res = StoreAPI.loadAndInitializeStore(undefined, undefined, { starterMode: starterMode });
     state.store = res.store;
     state.settings = StoreAPI.loadSettings();
     state.inputForm.fromAccountId = getDefaultFromAccountId();
@@ -3999,8 +4232,25 @@
 
     render();
 
+    // If localStorage was unexpectedly empty on a non-starter visit, check IndexedDB mirror for crash/cache-clear recovery!
+    if (!starterMode && !res.hadExistingData && typeof StoreAPI.tryRecoverFromIndexedDB === 'function') {
+      StoreAPI.tryRecoverFromIndexedDB().then(function (idbStore) {
+        if (idbStore && Array.isArray(idbStore.accounts) && (idbStore.transactions || []).length > 0) {
+          if (window.confirm('端末内の自動バックアップ（IndexedDB）から前回の家計簿データが見つかりました。復元しますか？')) {
+            const recovered = StoreAPI.normalizeImportedStore(idbStore, CardBilling.todayYMD());
+            commitStore(recovered, '🛡️ 自動バックアップからデータを復元しました');
+          }
+        }
+      }).catch(function () {});
+    }
+
     // Inform user about automatic startup actions
     const notices = [];
+    if (starterMode && res.hadExistingData) {
+      notices.push('既存データを保護しました（あなたの登録データは消えていません）');
+    } else if (res.isFreshStarter) {
+      notices.push('👋 初期データで開始しました（自動バックアップ有効）');
+    }
     if (res.didInitialReset) {
       notices.push('固定費以外の収支（' + res.removedNonFixedCount + '件）をリセットしました');
     }

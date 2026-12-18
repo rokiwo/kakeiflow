@@ -868,4 +868,156 @@ function createMockStorage(initial = {}) {
   console.log('PASS [16]: 追加カード手動引落・リセット時ローン保全・JSON復元正規化・共通自動積立マッチ');
 }
 
+// =========================================================================
+// Test 17: 二重請求ゼロ保証（積立枠×クレカ非請求・相殺¥0サイクル・全経路収支一致）
+// =========================================================================
+{
+  let store = {
+    accounts: [
+      { id: 'bank-1', name: 'メイン銀行', type: 'bank', balance: 300000 },
+      { id: 'card-1', name: '楽天カード', type: 'credit_card', balance: 0, closingDay: 15, paymentDay: 10, paymentMonthOffset: 1, linkedBankAccountId: 'bank-1', settledCycles: [] },
+      { id: 'em-paypay', name: 'PayPay', type: 'emoney', balance: 0 },
+      { id: 'res-gas', name: 'ガソリン積立', type: 'reserve', balance: 0, linkedBankAccountId: 'card-1', deductBankOnDeposit: false }
+    ],
+    transactions: [],
+    recurringRules: []
+  };
+
+  // 1) Reserve allocation tx mistakenly pointing fromAccountId to credit_card MUST NEVER be billed!
+  const resAllocOnCard = {
+    id: 'tx-res-alloc-card',
+    type: 'expense',
+    date: '2026-12-01',
+    amount: 15000,
+    fromAccountId: 'card-1',
+    toAccountId: 'res-gas',
+    reserveAllocation: true,
+    category: '自動車'
+  };
+  store.accounts = StoreAPI.applyTransactionToAccounts(store.accounts, resAllocOnCard, 1);
+  store.transactions.unshift(resAllocOnCard);
+  assert.equal(store.accounts.find((a) => a.id === 'res-gas').balance, 15000);
+  assert.equal(CardBilling.getCardSummary(store.accounts[1], store.transactions, '2026-12-20').totalUnsettled, 0, 'Reserve allocation is NEVER billed on credit card');
+
+  // 2) Actual gas spend via reserve + card (¥6,000) + PayPay charge from card (¥10,000) + canceled item (+¥4,000 / -¥4,000)
+  const gasSpend = { id: 'tx-gas', type: 'expense', date: '2026-12-10', amount: 6000, fromAccountId: 'res-gas', linkedBankAccountId: 'card-1', category: '自動車' };
+  const paypayCharge = { id: 'tx-chg', type: 'transfer', date: '2026-12-11', amount: 10000, fromAccountId: 'card-1', toAccountId: 'em-paypay', category: 'チャージ' };
+  const paypayShop = { id: 'tx-shop', type: 'expense', date: '2026-12-12', amount: 3500, fromAccountId: 'em-paypay', category: '食費' };
+  const cancelPlus = { id: 'tx-c-plus', type: 'expense', date: '2026-11-10', amount: 4000, fromAccountId: 'card-1', category: '食費' };
+  const cancelMinus = { id: 'tx-c-minus', type: 'expense', date: '2026-11-12', amount: -4000, fromAccountId: 'card-1', category: '残高調整' };
+
+  [gasSpend, paypayCharge, paypayShop, cancelPlus, cancelMinus].forEach((tx) => {
+    store.accounts = StoreAPI.applyTransactionToAccounts(store.accounts, tx, 1);
+    store.transactions.unshift(tx);
+  });
+
+  // On 2027-01-10: Nov zero-net cycle settles silently (¥0 withdrawn), Dec cycle withdraws EXACTLY ¥16,000 (6,000 + 10,000) ONCE!
+  const res = CardBilling.processCardWithdrawals(store, '2027-01-10');
+  assert.equal(res.settlements.length, 1, 'Only Dec non-zero cycle creates a bank withdrawal');
+  assert.equal(res.settlements[0].amount, 16000, 'Exact card withdrawal = ¥6,000 (gas) + ¥10,000 (PayPay charge), ZERO double-billing');
+  assert.equal(res.store.accounts.find((a) => a.id === 'bank-1').balance, 284000, 'Bank deducted exactly ¥16,000 once');
+  assert.equal(res.store.accounts.find((a) => a.id === 'card-1').balance, 0, 'Card resets to ¥0');
+  assert.equal(res.store.accounts.find((a) => a.id === 'res-gas').balance, 9000, 'Reserve reduced by ¥6,000 once');
+  assert.equal(res.store.accounts.find((a) => a.id === 'em-paypay').balance, 6500, 'PayPay = 10,000 - 3,500');
+  assert.ok(res.store.transactions.find((t) => t.id === 'tx-c-plus').settledCycleKey, 'Zero-net canceled Nov tx marked settled cleanly');
+
+  // Re-running processCardWithdrawals again MUST do nothing (0 settlements, bank stays 284,000)!
+  const resAgain = CardBilling.processCardWithdrawals(res.store, '2027-01-15');
+  assert.equal(resAgain.settlements.length, 0, 'Re-opening app NEVER double-withdraws');
+  assert.equal(resAgain.store.accounts.find((a) => a.id === 'bank-1').balance, 284000);
+
+  // Annual budget expense = ¥6,000 (gas) + ¥3,500 (PayPay shop) = ¥9,500 (reserve alloc & PayPay charge NOT double-counted!)
+  const ann = StoreAPI.computeAnnualSummary(res.store.transactions, 2026, res.store.accounts);
+  assert.equal(ann.totalExpense, 9500, 'Budget expense = ¥6,000 + ¥3,500 = ¥9,500 with zero double-counting');
+
+  console.log('PASS [17]: 二重請求ゼロ保証（積立枠×クレカ非請求・相殺¥0サイクル・再起動二重引落ゼロ）');
+}
+
+// =========================================================================
+// Test 18: 家計簿の集計開始日（aggregationStartDate）フィルタ＆固定費スキップ
+// =========================================================================
+{
+  let store = StoreAPI.createDefaultStore(new Date('2026-12-18T00:00:00'));
+  store.aggregationStartDate = '2026-12-20';
+  store.transactions.unshift(
+    { id: 'tx-pre', type: 'expense', date: '2026-12-19', amount: 50000, fromAccountId: 'acc-bank-minato', category: '食費' },
+    { id: 'tx-on', type: 'expense', date: '2026-12-20', amount: 3000, fromAccountId: 'acc-bank-minato', category: '食費' },
+    { id: 'tx-inc', type: 'income', date: '2026-12-25', amount: 100000, toAccountId: 'acc-bank-minato', category: '収入' }
+  );
+
+  const ann2026 = StoreAPI.computeAnnualSummary(store.transactions, 2026, store.accounts, store.aggregationStartDate);
+  assert.equal(ann2026.effectiveStartDate, '2026-12-20');
+  assert.equal(ann2026.totalExpense, 3000, 'Pre-start Dec 1 fixed & Dec 19 setup expense excluded; Dec 20 included');
+  assert.equal(ann2026.income, 100000);
+  assert.equal(ann2026.net, 97000);
+
+  // If start date is 2027-01-01, 2026 totals must be ¥0 and Dec recurring rules before 2027-01-01 must not auto-run
+  store.aggregationStartDate = '2027-01-01';
+  const ann2026Zero = StoreAPI.computeAnnualSummary(store.transactions, 2026, store.accounts, store.aggregationStartDate);
+  assert.equal(ann2026Zero.totalExpense, 0);
+  assert.equal(ann2026Zero.income, 0);
+
+  store.recurringRules[0].lastExecutedMonth = '';
+  const skipRun = StoreAPI.runMonthlyRecurringRules(store, '2026-12-25');
+  assert.equal(skipRun.executedCount, 0, 'Fixed costs scheduled before aggregationStartDate do not auto-execute');
+
+  console.log('PASS [18]: 家計簿の集計開始日（開始前明細の集計除外・年間開始日調整・固定費自動スキップ）');
+}
+
+// =========================================================================
+// Test 19: 友達用初期モード(?mode=starter)・既存データ絶対保護・自動バックアップ履歴
+// =========================================================================
+{
+  const makeMockStorage = () => {
+    const map = new Map();
+    return {
+      getItem: (k) => (map.has(k) ? map.get(k) : null),
+      setItem: (k, v) => map.set(k, String(v)),
+      removeItem: (k) => map.delete(k)
+    };
+  };
+
+  // 1) Brand-new friend opens ?mode=starter -> clean empty starter store (NO personal banks/fixed costs)
+  const friendSt = makeMockStorage();
+  const friendInit = StoreAPI.loadAndInitializeStore(friendSt, new Date('2026-12-18T00:00:00'), { starterMode: true });
+  assert.equal(friendInit.isFreshStarter, true);
+  assert.equal(friendInit.store.profileMode, 'starter');
+  assert.equal(friendInit.store.recurringRules.length, 0, 'Starter has 0 personal fixed costs');
+  assert.equal(friendInit.store.transactions.length, 0, 'Starter has 0 personal transactions');
+  assert.equal(friendInit.store.aggregationStartDate, '2026-12-18', 'Starter defaults aggregationStartDate to today');
+  assert.ok(!friendInit.store.accounts.some((a) => a.name === 'みなと銀行' || a.name === 'ハローズカード'), 'No personal bank/store names in starter');
+
+  // Reloading friend's browser MUST keep recurringRules === [] (never inject personal 14 rules!)
+  const friendReload = StoreAPI.loadAndInitializeStore(friendSt, new Date('2026-12-18T00:00:00'), { starterMode: true });
+  assert.equal(friendReload.store.recurringRules.length, 0, 'Reload preserves empty starter recurringRules');
+
+  // 2) Existing owner (with みなと銀行 ¥777,777 + 14 fixed costs) accidentally opens ?mode=starter -> 100% PROTECTED!
+  const ownerSt = makeMockStorage();
+  const ownerBase = StoreAPI.createDefaultStore(new Date('2026-12-18T00:00:00'));
+  ownerBase.accounts.find((a) => a.id === 'acc-bank-minato').balance = 777777;
+  StoreAPI.saveStore(ownerBase, ownerSt);
+
+  const ownerVisitStarter = StoreAPI.loadAndInitializeStore(ownerSt, new Date('2026-12-18T00:00:00'), { starterMode: true });
+  assert.equal(ownerVisitStarter.hadExistingData, true);
+  assert.equal(ownerVisitStarter.isFreshStarter, false);
+  assert.equal(ownerVisitStarter.store.accounts.find((a) => a.id === 'acc-bank-minato').balance, 777777, 'Owner existing balance 100% preserved!');
+  assert.equal(ownerVisitStarter.store.recurringRules.length, 14, 'Owner 14 fixed costs 100% preserved!');
+
+  // 3) Auto-backup ring buffer & portable v2 backup bundle (strips API key, restores cleanly)
+  for (let i = 0; i < 9; i++) {
+    StoreAPI.saveAutoBackupSnapshot(ownerBase, ownerSt, '手動チェック#' + i);
+  }
+  const autoList = StoreAPI.listAutoBackups(ownerSt);
+  assert.equal(autoList.length, 7, 'Auto-backup ring buffer caps cleanly at 7 restore points');
+
+  const payload = StoreAPI.buildBackupPayload(ownerBase, { geminiApiKey: 'SECRET-KEY', monthlyBudget: 85000 }, false);
+  assert.equal(payload.settings.geminiApiKey, undefined, 'Portable backup strips secret API key by default');
+  assert.equal(payload.settings.monthlyBudget, 85000);
+  const parsed = StoreAPI.parseBackupPayload(payload, '2026-12-18');
+  assert.equal(parsed.store.accounts.find((a) => a.id === 'acc-bank-minato').balance, 777777);
+  assert.equal(parsed.settings.monthlyBudget, 85000);
+
+  console.log('PASS [19]: 友達用初期モード(?mode=starter)・既存データ絶対保護・自動バックアップ7世代＆安全JSON復元');
+}
+
 console.log('\nALL TESTS PASSED!');
