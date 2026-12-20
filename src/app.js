@@ -36,10 +36,223 @@
     },
     modal: null, // { type: string, data?: any }
     showExitConfirm: false,
-    toast: null
+    toast: null,
+    emojiGroup: 'all',
+    voice: {
+      listening: false,
+      transcript: '',
+      interim: '',
+      target: 'input' // 'input' | 'ai'
+    }
   };
 
   let toastTimer = null;
+  let activeRecognition = null;
+
+  // ---------- Rich Curated Emoji Catalog (120+ Emojis for Category Editor) ----------
+  const EMOJI_GROUPS = [
+    {
+      key: 'food',
+      label: '🍽️ 食事・グルメ',
+      emojis: ['🍽️', '🍚', '🍜', '🍣', '🍔', '🍕', '🍱', '🥗', '🍞', '🥐', '🍙', '🥩', '☕', '🍵', '🍺', '🍷', '🍰', '🍦', '🛒', '🏪']
+    },
+    {
+      key: 'daily',
+      label: '🧴 日用品・買物',
+      emojis: ['🧴', '🧻', '🧼', '🧹', '🧺', '🛍️', '📦', '🎁', '👕', '👗', '👟', '👜', '💄', '💈', '🕶️', '🛋️', '🪴', '🔋', '🕯️', '🧰']
+    },
+    {
+      key: 'car',
+      label: '🚗 車・交通・旅行',
+      emojis: ['🚗', '⛽', '🅿️', '🛣️', '🔧', '🛞', '🚃', '🚅', '🚌', '🚕', '✈️', '🚲', '🏍️', '🧳', '🏨', '🗺️', '⛱️', '🏕️']
+    },
+    {
+      key: 'home',
+      label: '🏠 住居・光熱・通信',
+      emojis: ['🏠', '🏢', '🔑', '💡', '🔥', '💧', '🚰', '❄️', '🌡️', '📱', '💻', '📡', '📺', '☎️', '📮', '🔌', '🛏️']
+    },
+    {
+      key: 'health',
+      label: '🩺 医療・保険・健康',
+      emojis: ['🩺', '🏥', '💊', '🦷', '🩹', '👓', '🏋️', '🧘', '♨️', '🛡️', '❤️‍🩹', '👶', '🍼', '🧒']
+    },
+    {
+      key: 'hobby',
+      label: '🎉 趣味・娯楽・ペット',
+      emojis: ['🎉', '🎮', '🎬', '🎵', '🎸', '📚', '⚽', '⚾', '⛳', '🎣', '🏃', '🎳', '🎤', '📷', '🎟️', '🐶', '🐱', '💐']
+    },
+    {
+      key: 'work',
+      label: '📘 仕事・教育・学び',
+      emojis: ['📘', '📖', '✏️', '🎓', '🏫', '💼', '📊', '🗂️', '🧠', '📰', '🖋️', '🖥️', '⚙️', '🔬']
+    },
+    {
+      key: 'money',
+      label: '💰 お金・貯金・家族',
+      emojis: ['💰', '💴', '💳', '🏦', '🐖', '📈', '💎', '🌟', '💑', '👨‍👩‍👧‍👦', '💍', '🧧', '⚖️', '🏷️', '📝', '✨', '🔔', '📅']
+    }
+  ];
+
+  function renderEmojiPickerHtml(targetInputId, previewId, currentEmoji) {
+    const grpKey = state.emojiGroup || 'all';
+    const emojis = grpKey === 'all'
+      ? EMOJI_GROUPS.reduce(function (arr, g) { return arr.concat(g.emojis); }, [])
+      : (EMOJI_GROUPS.find(function (g) { return g.key === grpKey; }) || EMOJI_GROUPS[0]).emojis;
+
+    return (
+      '<div class="kf-emoji-box">' +
+        '<div class="kf-flex-between" style="margin-bottom:8px;">' +
+          '<span style="font-size:11.5px;font-weight:900;color:var(--navy);">🎨 絵文字を選ぶ（' + emojis.length + '種類）</span>' +
+          '<select id="kf-emoji-group-sel" class="kf-select" style="width:auto;max-width:175px;min-height:32px;padding:4px 28px 4px 8px;font-size:11.5px;">' +
+            '<option value="all" ' + (grpKey === 'all' ? 'selected' : '') + '>すべて（130+）</option>' +
+            EMOJI_GROUPS.map(function (g) {
+              return '<option value="' + esc(g.key) + '" ' + (grpKey === g.key ? 'selected' : '') + '>' + esc(g.label) + '</option>';
+            }).join('') +
+          '</select>' +
+        '</div>' +
+        '<div class="kf-emoji-grid">' +
+          emojis.map(function (em) {
+            return (
+              '<button type="button" class="kf-emoji-btn ' + (currentEmoji === em ? 'active' : '') + '" data-action="pick-emoji" data-emoji="' + esc(em) + '" data-target="' + esc(targetInputId) + '" data-preview="' + esc(previewId) + '">' +
+                esc(em) +
+              '</button>'
+            );
+          }).join('') +
+        '</div>' +
+      '</div>'
+    );
+  }
+
+  // ---------- Web Speech API Voice Input Controller ----------
+
+  function stopVoiceInput() {
+    if (activeRecognition) {
+      try { activeRecognition.stop(); } catch (err) {}
+      activeRecognition = null;
+    }
+    if (state.voice.listening) {
+      state.voice.listening = false;
+      state.voice.interim = '';
+    }
+  }
+
+  function applyVoiceTextToForm(spokenText) {
+    const parsed = StoreAPI.parseVoiceTranscript(spokenText, state.store, CardBilling.todayYMD());
+    if (!parsed) return;
+    const f = state.inputForm;
+    f.type = parsed.type || 'expense';
+    if (parsed.amount > 0) f.amount = String(parsed.amount);
+    if (parsed.date) f.date = parsed.date;
+    if (parsed.category) f.category = parsed.category;
+    f.subCategory = parsed.subCategory || '';
+    if (parsed.type === 'income') {
+      if (parsed.toAccountId) f.toAccountId = parsed.toAccountId;
+    } else {
+      if (parsed.fromAccountId) f.fromAccountId = parsed.fromAccountId;
+    }
+    if (parsed.description) f.description = parsed.description;
+    f.linkedReserveTouched = false;
+    state.voice.transcript = spokenText;
+    render();
+    showToast(
+      parsed.amount > 0
+        ? ('🎤 音声入力を反映しました（' + yen(parsed.amount) + (parsed.category ? '・' + parsed.category : '') + '）')
+        : '🎤 音声をメモに入力しました（金額をご確認ください）'
+    );
+  }
+
+  function toggleVoiceInput(target) {
+    const voiceTarget = target === 'ai' ? 'ai' : 'input';
+    if (state.voice.listening) {
+      stopVoiceInput();
+      render();
+      return;
+    }
+
+    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRec) {
+      showToast('このブラウザは音声認識に未対応です（Chrome / Safari をお試しください）');
+      return;
+    }
+
+    try {
+      const rec = new SpeechRec();
+      rec.lang = 'ja-JP';
+      rec.interimResults = true;
+      rec.continuous = false;
+      rec.maxAlternatives = 1;
+
+      activeRecognition = rec;
+      state.voice.listening = true;
+      state.voice.target = voiceTarget;
+      state.voice.interim = '';
+      render();
+
+      let finalText = '';
+
+      rec.onresult = function (event) {
+        let interim = '';
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          const r = event.results[i];
+          if (r.isFinal) {
+            finalText += r[0].transcript;
+          } else {
+            interim += r[0].transcript;
+          }
+        }
+        state.voice.interim = (finalText + interim).trim();
+        const liveEl = document.getElementById('kf-voice-live-text');
+        if (liveEl) {
+          liveEl.textContent = '🗣️ ' + (state.voice.interim || 'お話しください...');
+        }
+      };
+
+      rec.onerror = function (event) {
+        const errCode = event && event.error;
+        activeRecognition = null;
+        state.voice.listening = false;
+        state.voice.interim = '';
+        render();
+        if (errCode === 'not-allowed' || errCode === 'service-not-allowed') {
+          showToast('マイクの使用が許可されていません。ブラウザの設定でマイクを許可してください');
+        } else if (errCode === 'no-speech') {
+          showToast('音声が聞き取れませんでした。もう一度お試しください');
+        } else if (errCode !== 'aborted') {
+          showToast('音声入力エラー: ' + errCode);
+        }
+      };
+
+      rec.onend = function () {
+        const spoken = (finalText || state.voice.interim || '').trim();
+        activeRecognition = null;
+        state.voice.listening = false;
+        state.voice.interim = '';
+        if (!spoken) {
+          render();
+          return;
+        }
+        if (voiceTarget === 'ai') {
+          const ta = document.getElementById('kf-ai-prompt-textarea');
+          if (ta) {
+            ta.value = ta.value ? (ta.value + '、' + spoken) : spoken;
+          }
+          state.voice.transcript = spoken;
+          showToast('🎤 AI記帳欄に音声を入力しました');
+          const btn = document.getElementById('kf-ai-voice-btn');
+          if (btn) btn.textContent = '🎤 音声で話す';
+        } else {
+          applyVoiceTextToForm(spoken);
+        }
+      };
+
+      rec.start();
+    } catch (err) {
+      activeRecognition = null;
+      state.voice.listening = false;
+      render();
+      showToast('音声入力を開始できませんでした: ' + err.message);
+    }
+  }
 
   // ---------- Android / Browser Back Button Navigation (Chromium-Compliant) ----------
   // Every navigation click pushes a real user-activated history entry with #/ hash,
@@ -770,8 +983,13 @@
   function renderInput() {
     const f = state.inputForm;
     const accounts = state.store.accounts || [];
-    const usableFrom = accounts.filter(function (a) { return a.type !== 'reserve'; });
-    const bankAndCash = accounts.filter(function (a) { return a.type !== 'credit_card'; });
+    const cards = accounts.filter(function (a) { return a.type === 'credit_card'; });
+    const emoneys = accounts.filter(function (a) { return a.type === 'emoney'; });
+    const cashes = accounts.filter(function (a) { return a.type === 'cash'; });
+    const banks = accounts.filter(function (a) { return a.type === 'bank'; });
+    const reserveSources = accounts.filter(function (a) {
+      return a.type === 'reserve' && !StoreAPI.isExternalInvestmentReserve(a.id);
+    });
 
     if (!f.fromAccountId || !getAccountById(f.fromAccountId)) {
       f.fromAccountId = getDefaultFromAccountId();
@@ -788,15 +1006,38 @@
       f.subCategory = '';
     }
     const activeCat = cats.find(function (c) { return c.name === f.category; });
+    const subCats = (activeCat && Array.isArray(activeCat.subCategories)) ? activeCat.subCategories : [];
+    if (f.subCategory && !subCats.some(function (sc) { return sc.name === f.subCategory; })) {
+      f.subCategory = '';
+    }
+
+    const selectedFrom = getAccountById(f.fromAccountId);
+    const isSelectedReserve = Boolean(selectedFrom && selectedFrom.type === 'reserve');
+    const linkedBank = isSelectedReserve && selectedFrom.linkedBankAccountId
+      ? getAccountById(selectedFrom.linkedBankAccountId)
+      : null;
 
     const quickAdd = [100, 500, 1000, 5000];
+    const isListening = state.voice.listening && state.voice.target === 'input';
 
     return (
       '<form id="kf-input-form" class="kf-card">' +
-        '<div class="kf-segment" style="margin-bottom:14px;">' +
+        '<div class="kf-segment" style="margin-bottom:12px;">' +
           '<button type="button" class="' + (f.type === 'expense' ? 'active' : '') + '" data-action="set-input-type" data-type="expense">支出</button>' +
           '<button type="button" class="' + (f.type === 'income' ? 'active' : '') + '" data-action="set-input-type" data-type="income">収入</button>' +
           '<button type="button" class="' + (f.type === 'transfer' ? 'active' : '') + '" data-action="set-input-type" data-type="transfer">振替</button>' +
+        '</div>' +
+
+        // Voice Input Bar (Web Speech API, works offline without API key!)
+        '<div class="kf-voice-bar ' + (isListening ? 'listening' : '') + '">' +
+          '<button type="button" class="kf-voice-btn ' + (isListening ? 'listening' : '') + '" data-action="toggle-voice" data-target="input">' +
+            (isListening ? '⏹️ 聞き取り中...（タップで停止）' : '🎤 音声でかんたん入力') +
+          '</button>' +
+          (isListening
+            ? '<div id="kf-voice-live-text" class="kf-voice-transcript">🗣️ ' + esc(state.voice.interim || '例：「スーパーで2380円カード払い」とお話しください...') + '</div>'
+            : (state.voice.transcript
+                ? '<div class="kf-voice-transcript">📝 認識結果：「' + esc(state.voice.transcript) + '」</div>'
+                : '<div class="kf-row-sub" style="margin-top:5px;white-space:normal;">例：「スーパーで2380円カード払い」「昨日ガソリン4500円」</div>')) +
         '</div>' +
 
         // Amount input
@@ -814,76 +1055,101 @@
           '</div>' +
         '</div>' +
 
-        // Category grid (for expense/income)
+        // Clean Category & Subcategory Dropdowns (scales cleanly no matter how many categories!)
         (f.type !== 'transfer'
-          ? '<div class="kf-field">' +
-              '<label>カテゴリ</label>' +
-              '<div class="kf-cat-grid">' +
-                cats.map(function (c) {
-                  return (
-                    '<button type="button" class="kf-cat-btn ' + (f.category === c.name ? 'active' : '') + '" data-action="set-input-cat" data-cat="' + esc(c.name) + '">' +
-                      '<span class="ico">' + esc(c.icon) + '</span>' +
-                      '<span class="lbl">' + esc(c.name) + '</span>' +
-                    '</button>'
-                  );
-                }).join('') +
+          ? '<div class="' + (subCats.length > 0 ? 'kf-grid-2' : '') + '">' +
+              '<div class="kf-field">' +
+                '<div class="kf-flex-between" style="margin-bottom:5px;">' +
+                  '<label for="kf-in-cat-sel" style="margin:0;">カテゴリ</label>' +
+                  '<button type="button" class="kf-link-btn" style="font-size:11px;" data-action="open-modal" data-modal="categories">編集 ›</button>' +
+                '</div>' +
+                '<select id="kf-in-cat-sel" class="kf-select">' +
+                  cats.map(function (c) {
+                    return '<option value="' + esc(c.name) + '" ' + (f.category === c.name ? 'selected' : '') + '>' + esc(c.icon + ' ' + c.name) + '</option>';
+                  }).join('') +
+                '</select>' +
               '</div>' +
+              (subCats.length > 0
+                ? '<div class="kf-field">' +
+                    '<div class="kf-flex-between" style="margin-bottom:5px;">' +
+                      '<label for="kf-in-sub-sel" style="margin:0;">小項目（任意）</label>' +
+                    '</div>' +
+                    '<select id="kf-in-sub-sel" class="kf-select">' +
+                      '<option value="">指定なし</option>' +
+                      subCats.map(function (sc) {
+                        return '<option value="' + esc(sc.name) + '" ' + (f.subCategory === sc.name ? 'selected' : '') + '>' + esc(sc.name) + '</option>';
+                      }).join('') +
+                    '</select>' +
+                  '</div>'
+                : '') +
             '</div>'
           : '') +
 
-        // Payment / Account picker (includes bank-internal reserves for withdrawal spending!)
+        // Clean Grouped Account Dropdown (replaces sprawling pill walls!)
         (f.type === 'expense'
-          ? (function () {
-              const reserveSources = accounts.filter(function (a) {
-                return a.type === 'reserve' && !StoreAPI.isExternalInvestmentReserve(a.id);
-              });
-              const selectedFrom = getAccountById(f.fromAccountId);
-              const isSelectedReserve = selectedFrom && selectedFrom.type === 'reserve';
-              const linkedBank = isSelectedReserve && selectedFrom.linkedBankAccountId
-                ? getAccountById(selectedFrom.linkedBankAccountId)
-                : null;
-              return (
-                '<div class="kf-field">' +
-                  '<label>支払元（口座・カード・現金）</label>' +
-                  '<div class="kf-acc-pills">' +
-                    usableFrom.map(function (a) {
-                      return '<button type="button" class="kf-acc-pill ' + (f.fromAccountId === a.id ? 'active' : '') + '" data-action="set-input-from" data-id="' + esc(a.id) + '">' + esc(a.icon) + ' ' + esc(a.name) + '</button>';
-                    }).join('') +
-                  '</div>' +
-                  (reserveSources.length > 0
-                    ? '<details class="kf-details kf-mt-8" ' + (isSelectedReserve ? 'open' : '') + '>' +
-                        '<summary>🐖 積立口座から支払う' + (isSelectedReserve ? '（選択中：' + esc(selectedFrom.name) + '）' : '') + '</summary>' +
-                        '<div class="kf-acc-pills kf-mt-8">' +
-                          reserveSources.map(function (r) {
-                            return '<button type="button" class="kf-acc-pill ' + (f.fromAccountId === r.id ? 'active' : '') + '" data-action="set-input-from" data-id="' + esc(r.id) + '">' + esc(r.icon) + ' ' + esc(r.name) + '</button>';
-                          }).join('') +
-                        '</div>' +
-                        (isSelectedReserve
-                          ? '<div class="kf-row-sub kf-mt-8" style="white-space:normal;">' +
-                              (linkedBank
-                                ? (linkedBank.type === 'credit_card'
-                                    ? '🔗 <strong>' + esc(selectedFrom.name) + '</strong> から減り、<strong>💳 ' + esc(linkedBank.name) + '</strong> の利用額に加算されます（銀行からはカード引落日に1回だけ引落）'
-                                    : '🔗 <strong>' + esc(selectedFrom.name) + '</strong> と連動銀行（<strong>🏦 ' + esc(linkedBank.name) + '</strong>）の両方から差し引かれます')
-                                : '※ ' + esc(selectedFrom.name) + ' の残高のみ差し引かれます（連動なし）') +
-                            '</div>'
-                          : '') +
-                      '</details>'
-                    : '') +
-                '</div>'
-              );
-            })()
+          ? '<div class="kf-field">' +
+              '<label for="kf-in-from-sel">支払元（口座・カード・現金・積立）</label>' +
+              '<select id="kf-in-from-sel" class="kf-select">' +
+                (cards.length > 0
+                  ? '<optgroup label="💳 クレジットカード">' + cards.map(function (a) {
+                      return '<option value="' + esc(a.id) + '" ' + (f.fromAccountId === a.id ? 'selected' : '') + '>' + esc(a.icon + ' ' + a.name) + '</option>';
+                    }).join('') + '</optgroup>'
+                  : '') +
+                (emoneys.length > 0
+                  ? '<optgroup label="📱 電子マネー">' + emoneys.map(function (a) {
+                      return '<option value="' + esc(a.id) + '" ' + (f.fromAccountId === a.id ? 'selected' : '') + '>' + esc(a.icon + ' ' + a.name) + '（残高 ' + yen(a.balance) + '）</option>';
+                    }).join('') + '</optgroup>'
+                  : '') +
+                (cashes.length > 0
+                  ? '<optgroup label="👛 現金">' + cashes.map(function (a) {
+                      return '<option value="' + esc(a.id) + '" ' + (f.fromAccountId === a.id ? 'selected' : '') + '>' + esc(a.icon + ' ' + a.name) + '（残高 ' + yen(a.balance) + '）</option>';
+                    }).join('') + '</optgroup>'
+                  : '') +
+                (banks.length > 0
+                  ? '<optgroup label="🏦 銀行口座">' + banks.map(function (a) {
+                      return '<option value="' + esc(a.id) + '" ' + (f.fromAccountId === a.id ? 'selected' : '') + '>' + esc(a.icon + ' ' + a.name) + '（残高 ' + yen(a.balance) + '）</option>';
+                    }).join('') + '</optgroup>'
+                  : '') +
+                (reserveSources.length > 0
+                  ? '<optgroup label="🐖 積立口座から直接支払う">' + reserveSources.map(function (r) {
+                      return '<option value="' + esc(r.id) + '" ' + (f.fromAccountId === r.id ? 'selected' : '') + '>' + esc(r.icon + ' ' + r.name) + '（残高 ' + yen(r.balance) + '）</option>';
+                    }).join('') + '</optgroup>'
+                  : '') +
+              '</select>' +
+              (isSelectedReserve
+                ? '<div class="kf-row-sub kf-mt-8" style="white-space:normal;">' +
+                    (linkedBank
+                      ? (linkedBank.type === 'credit_card'
+                          ? '🔗 <strong>' + esc(selectedFrom.name) + '</strong> から減り、<strong>💳 ' + esc(linkedBank.name) + '</strong> の利用額に加算されます（銀行からは引落日に1回だけ引落）'
+                          : '🔗 <strong>' + esc(selectedFrom.name) + '</strong> と連動銀行（<strong>🏦 ' + esc(linkedBank.name) + '</strong>）の両方から差し引かれます')
+                      : '※ ' + esc(selectedFrom.name) + ' の残高のみ差し引かれます（連動なし）') +
+                  '</div>'
+                : '') +
+            '</div>'
           : f.type === 'income'
             ? '<div class="kf-field">' +
-                '<label>入金先口座</label>' +
-                '<div class="kf-acc-pills">' +
-                  bankAndCash.filter(function (a) { return a.type !== 'reserve'; }).map(function (a) {
-                    return '<button type="button" class="kf-acc-pill ' + (f.toAccountId === a.id ? 'active' : '') + '" data-action="set-input-to" data-id="' + esc(a.id) + '">' + esc(a.icon) + ' ' + esc(a.name) + '</button>';
-                  }).join('') +
-                '</div>' +
+                '<label for="kf-in-to-sel">入金先口座</label>' +
+                '<select id="kf-in-to-sel" class="kf-select">' +
+                  (banks.length > 0
+                    ? '<optgroup label="🏦 銀行口座">' + banks.map(function (a) {
+                        return '<option value="' + esc(a.id) + '" ' + (f.toAccountId === a.id ? 'selected' : '') + '>' + esc(a.icon + ' ' + a.name) + '（残高 ' + yen(a.balance) + '）</option>';
+                      }).join('') + '</optgroup>'
+                    : '') +
+                  (cashes.length > 0
+                    ? '<optgroup label="👛 現金">' + cashes.map(function (a) {
+                        return '<option value="' + esc(a.id) + '" ' + (f.toAccountId === a.id ? 'selected' : '') + '>' + esc(a.icon + ' ' + a.name) + '（残高 ' + yen(a.balance) + '）</option>';
+                      }).join('') + '</optgroup>'
+                    : '') +
+                  (emoneys.length > 0
+                    ? '<optgroup label="📱 電子マネー">' + emoneys.map(function (a) {
+                        return '<option value="' + esc(a.id) + '" ' + (f.toAccountId === a.id ? 'selected' : '') + '>' + esc(a.icon + ' ' + a.name) + '（残高 ' + yen(a.balance) + '）</option>';
+                      }).join('') + '</optgroup>'
+                    : '') +
+                '</select>' +
               '</div>'
             : '<div class="kf-grid-2">' +
                 '<div class="kf-field">' +
-                  '<label>出金元</label>' +
+                  '<label for="kf-in-from-sel">出金元</label>' +
                   '<select class="kf-select" id="kf-in-from-sel">' +
                     accounts.filter(function (a) { return a.type !== 'credit_card'; }).map(function (a) {
                       return '<option value="' + esc(a.id) + '" ' + (f.fromAccountId === a.id ? 'selected' : '') + '>' + esc(a.icon + ' ' + a.name) + '</option>';
@@ -891,7 +1157,7 @@
                   '</select>' +
                 '</div>' +
                 '<div class="kf-field">' +
-                  '<label>入金先</label>' +
+                  '<label for="kf-in-to-sel">入金先</label>' +
                   '<select class="kf-select" id="kf-in-to-sel">' +
                     accounts.map(function (a) {
                       return '<option value="' + esc(a.id) + '" ' + (f.toAccountId === a.id ? 'selected' : '') + '>' + esc(a.icon + ' ' + a.name) + '</option>';
@@ -903,26 +1169,14 @@
         // Date + Memo row
         '<div class="kf-grid-2">' +
           '<div class="kf-field">' +
-            '<label>日付</label>' +
+            '<label for="kf-in-date">日付</label>' +
             '<input type="date" id="kf-in-date" class="kf-input" value="' + esc(f.date) + '" required />' +
           '</div>' +
           '<div class="kf-field">' +
-            '<label>メモ・店名（任意）</label>' +
+            '<label for="kf-in-desc">メモ・店名（任意）</label>' +
             '<input type="text" id="kf-in-desc" class="kf-input" placeholder="例: スーパー" value="' + esc(f.description) + '" />' +
           '</div>' +
         '</div>' +
-
-        // Optional Subcategory (tucked inside details)
-        (activeCat && activeCat.subCategories && activeCat.subCategories.length > 0
-          ? '<details class="kf-details" style="margin-bottom:12px;">' +
-              '<summary>詳細項目（任意）' + (f.subCategory ? '：' + esc(f.subCategory) : '') + '</summary>' +
-              '<div class="kf-acc-pills kf-mt-8">' +
-                activeCat.subCategories.map(function (sc) {
-                  return '<button type="button" class="kf-acc-pill ' + (f.subCategory === sc.name ? 'active' : '') + '" data-action="set-input-sub" data-sub="' + esc(sc.name) + '">' + esc(sc.name) + '</button>';
-                }).join('') +
-              '</div>' +
-            '</details>'
-          : '') +
 
         // Auto-matching Reserve Deduction (e.g., ガソリン -> ガソリン積立 + クレカ払い連動!)
         (f.type === 'expense'
@@ -2581,22 +2835,109 @@
 
     else if (m.type === 'categories') {
       const cats = state.store.categoryGroups || [];
-      title = '🏷️ カテゴリの編集';
+      const curNewEmoji = (m.data && m.data.newEmoji) || '🏷️';
+      title = '🏷️ カテゴリ・小項目の編集';
       content =
-        '<form id="kf-modal-cat-form" class="kf-flex-gap" style="margin-bottom:12px;">' +
-          '<input type="text" name="icon" class="kf-input" style="width:54px;text-align:center;" value="🏷️"/>' +
-          '<input type="text" name="name" class="kf-input" style="flex:1;" placeholder="新しいカテゴリ名" required/>' +
-          '<button type="submit" class="kf-btn kf-btn-primary kf-btn-sm">追加</button>' +
+        '<form id="kf-modal-cat-form" style="margin-bottom:12px;">' +
+          '<div style="font-size:12.5px;font-weight:900;color:var(--navy);margin-bottom:6px;">＋ 新しいカテゴリを追加</div>' +
+          '<div class="kf-flex-gap" style="margin-bottom:8px;">' +
+            '<input type="text" id="kf-new-cat-icon" name="icon" class="kf-input" style="width:52px;text-align:center;font-size:20px;padding:6px;" value="' + esc(curNewEmoji) + '"/>' +
+            '<input type="text" name="name" class="kf-input" style="flex:1;" placeholder="カテゴリ名（例: カフェ・交際費）" required/>' +
+          '</div>' +
+          '<div class="kf-flex-gap" style="margin-bottom:8px;">' +
+            '<select name="catType" class="kf-select" style="flex:1;min-height:38px;padding:6px 30px 6px 10px;font-size:13px;">' +
+              '<option value="expense" selected>支出カテゴリ</option>' +
+              '<option value="income">収入カテゴリ</option>' +
+            '</select>' +
+            '<button type="submit" class="kf-btn kf-btn-primary kf-btn-sm" style="min-height:38px;padding:0 16px;">追加する</button>' +
+          '</div>' +
+          '<details class="kf-details" open>' +
+            '<summary>🎨 絵文字リストから選ぶ（タップでセット）</summary>' +
+            '<div class="kf-mt-8">' + renderEmojiPickerHtml('kf-new-cat-icon', '', curNewEmoji) + '</div>' +
+          '</details>' +
         '</form>' +
+        '<div style="font-size:12.5px;font-weight:900;color:var(--navy);margin-bottom:6px;">登録済みカテゴリ（タップで絵文字・小項目を編集）</div>' +
         '<div class="kf-list">' +
           cats.map(function (c) {
+            const subs = Array.isArray(c.subCategories) ? c.subCategories : [];
+            const subSummary = subs.length > 0
+              ? '小項目：' + subs.map(function (s) { return s.name; }).join(' / ')
+              : '小項目なし（タップして追加）';
             return (
-              '<div class="kf-row" style="cursor:default;">' +
-                '<div class="kf-row-left"><div class="kf-icon-box">' + esc(c.icon) + '</div><div class="kf-row-title">' + esc(c.name) + '</div></div>' +
-                '<button type="button" class="kf-btn kf-btn-danger-soft kf-btn-sm" data-action="delete-cat" data-id="' + esc(c.id) + '">削除</button>' +
-              '</div>'
+              '<button type="button" class="kf-row" data-action="open-cat-edit" data-catid="' + esc(c.id) + '">' +
+                '<div class="kf-row-left">' +
+                  '<div class="kf-icon-box">' + esc(c.icon) + '</div>' +
+                  '<div style="min-width:0;">' +
+                    '<div class="kf-row-title">' +
+                      esc(c.name) +
+                      (c.type === 'income' ? ' <span class="kf-badge kf-badge-emerald" style="font-size:9.5px;">収入</span>' : '') +
+                    '</div>' +
+                    '<div class="kf-row-sub">' + esc(subSummary) + '</div>' +
+                  '</div>' +
+                '</div>' +
+                '<span class="kf-btn kf-btn-soft kf-btn-sm" style="flex-shrink:0;">編集 ›</span>' +
+              '</button>'
             );
           }).join('') +
+        '</div>';
+    }
+
+    else if (m.type === 'cat-edit') {
+      const catId = m.data && m.data.catId;
+      const cat = (state.store.categoryGroups || []).find(function (c) { return c.id === catId; });
+      if (!cat) return '';
+      const subs = Array.isArray(cat.subCategories) ? cat.subCategories : [];
+      const curIcon = (m.data && m.data.draftIcon) || cat.icon || '🏷️';
+
+      title = '✏️ カテゴリの編集・小項目';
+      content =
+        '<div style="margin-bottom:10px;">' +
+          '<button type="button" class="kf-link-btn" data-action="back-to-cats">← カテゴリ一覧へ戻る</button>' +
+        '</div>' +
+        '<form id="kf-modal-cat-edit-form" style="margin-bottom:16px;">' +
+          '<input type="hidden" name="id" value="' + esc(cat.id) + '"/>' +
+          '<div class="kf-flex-gap" style="margin-bottom:8px;">' +
+            '<input type="text" id="kf-edit-cat-icon" name="icon" class="kf-input" style="width:54px;text-align:center;font-size:22px;padding:6px;" value="' + esc(curIcon) + '" required/>' +
+            '<input type="text" name="name" class="kf-input" style="flex:1;" value="' + esc(cat.name) + '" required/>' +
+          '</div>' +
+          '<div class="kf-field">' +
+            '<label>種別</label>' +
+            '<select name="catType" class="kf-select">' +
+              '<option value="expense" ' + (cat.type !== 'income' ? 'selected' : '') + '>支出カテゴリ</option>' +
+              '<option value="income" ' + (cat.type === 'income' ? 'selected' : '') + '>収入カテゴリ</option>' +
+            '</select>' +
+          '</div>' +
+          '<details class="kf-details" style="margin-bottom:10px;">' +
+            '<summary>🎨 絵文字を変更する（130種類以上から選択）</summary>' +
+            '<div class="kf-mt-8">' + renderEmojiPickerHtml('kf-edit-cat-icon', '', curIcon) + '</div>' +
+          '</details>' +
+          '<div class="kf-flex-gap">' +
+            '<button type="submit" class="kf-btn kf-btn-primary" style="flex:1;">カテゴリ名を保存</button>' +
+            '<button type="button" class="kf-btn kf-btn-danger-soft" data-action="delete-cat" data-id="' + esc(cat.id) + '">削除</button>' +
+          '</div>' +
+        '</form>' +
+
+        // Subcategories management section
+        '<div style="padding-top:12px;border-top:1.5px solid var(--border);">' +
+          '<div style="font-size:13px;font-weight:900;color:var(--navy);margin-bottom:8px;">📂 小項目（サブカテゴリ）の編集・追加（' + subs.length + '件）</div>' +
+          '<form id="kf-modal-subcat-add-form" class="kf-flex-gap" style="margin-bottom:10px;">' +
+            '<input type="hidden" name="catId" value="' + esc(cat.id) + '"/>' +
+            '<input type="text" name="subName" class="kf-input" style="flex:1;" placeholder="新しい小項目名（例: カフェ・おやつ）" required/>' +
+            '<button type="submit" class="kf-btn kf-btn-navy kf-btn-sm">＋ 追加</button>' +
+          '</form>' +
+          '<div class="kf-list">' +
+            (subs.length === 0
+              ? '<div class="kf-empty">小項目はまだありません。上から追加できます。</div>'
+              : subs.map(function (sc) {
+                  return (
+                    '<div class="kf-subcat-row">' +
+                      '<input type="text" class="kf-input" id="kf-sub-inp-' + esc(sc.id) + '" value="' + esc(sc.name) + '"/>' +
+                      '<button type="button" class="kf-btn kf-btn-soft kf-btn-sm" data-action="save-subcat" data-catid="' + esc(cat.id) + '" data-subid="' + esc(sc.id) + '">保存</button>' +
+                      '<button type="button" class="kf-btn kf-btn-danger-soft kf-btn-sm" data-action="delete-subcat" data-catid="' + esc(cat.id) + '" data-subid="' + esc(sc.id) + '">削除</button>' +
+                    '</div>'
+                  );
+                }).join('')) +
+          '</div>' +
         '</div>';
     }
 
@@ -2617,15 +2958,18 @@
     }
 
     else if (m.type === 'ai-input') {
-      title = '🤖 AIテキスト記帳';
+      title = '🤖 AIテキスト・音声記帳';
       content =
         (!state.settings.geminiApiKey
           ? '<div class="kf-banner kf-banner-amber" style="margin-bottom:12px;">先に「メニュー → AI記帳設定」からGemini APIキーを設定してください。</div>'
           : '') +
         '<form id="kf-modal-ai-parse-form">' +
           '<div class="kf-field">' +
-            '<label>文章でまとめて入力（例：スーパーで2380円カード払い、コンビニで420円PayPay）</label>' +
-            '<textarea name="prompt" rows="3" class="kf-input" style="min-height:86px;" placeholder="例：昨日ハローズで3200円クレジット払い" required></textarea>' +
+            '<div class="kf-flex-between" style="margin-bottom:5px;">' +
+              '<label for="kf-ai-prompt-textarea" style="margin:0;">文章または音声でまとめて入力</label>' +
+              '<button type="button" id="kf-ai-voice-btn" class="kf-btn kf-btn-soft kf-btn-sm" data-action="toggle-voice" data-target="ai">🎤 音声で話す</button>' +
+            '</div>' +
+            '<textarea id="kf-ai-prompt-textarea" name="prompt" rows="3" class="kf-input" style="min-height:86px;" placeholder="例：昨日ハローズで3200円クレジット払い、コンビニで420円PayPay" required></textarea>' +
           '</div>' +
           '<button type="submit" class="kf-btn kf-btn-indigo kf-btn-block" id="kf-ai-submit-btn">AIで解析して記帳</button>' +
         '</form>';
@@ -2826,10 +3170,40 @@
         render();
       };
     }
+    const catSel = document.getElementById('kf-in-cat-sel');
+    if (catSel) {
+      catSel.onchange = function (e) {
+        state.inputForm.category = e.target.value;
+        state.inputForm.subCategory = '';
+        state.inputForm.linkedReserveTouched = false;
+        render();
+      };
+    }
+    const subSel = document.getElementById('kf-in-sub-sel');
+    if (subSel) {
+      subSel.onchange = function (e) {
+        state.inputForm.subCategory = e.target.value;
+        state.inputForm.linkedReserveTouched = false;
+        render();
+      };
+    }
     const fromSel = document.getElementById('kf-in-from-sel');
-    if (fromSel) fromSel.onchange = function (e) { state.inputForm.fromAccountId = e.target.value; };
+    if (fromSel) {
+      fromSel.onchange = function (e) {
+        state.inputForm.fromAccountId = e.target.value;
+        render();
+      };
+    }
     const toSel = document.getElementById('kf-in-to-sel');
     if (toSel) toSel.onchange = function (e) { state.inputForm.toAccountId = e.target.value; };
+
+    const emojiGroupSel = document.getElementById('kf-emoji-group-sel');
+    if (emojiGroupSel) {
+      emojiGroupSel.onchange = function (e) {
+        state.emojiGroup = e.target.value || 'all';
+        render();
+      };
+    }
 
     const ledgerFilterSel = document.getElementById('kf-ledger-filter-sel');
     if (ledgerFilterSel) {
@@ -2992,6 +3366,7 @@
       render();
       window.history.back();
     } else if (action === 'go-tab') {
+      stopVoiceInput();
       state.activeTab = btn.getAttribute('data-tab');
       state.modal = null;
       pushNavState();
@@ -3361,7 +3736,64 @@
       const next = Object.assign({}, state.store, {
         categoryGroups: (state.store.categoryGroups || []).filter(function (c) { return c.id !== id; })
       });
+      state.modal = { type: 'categories' };
       commitStore(next, 'カテゴリを削除しました');
+    } else if (action === 'toggle-voice') {
+      toggleVoiceInput(btn.getAttribute('data-target') || 'input');
+    } else if (action === 'open-cat-edit') {
+      const catId = btn.getAttribute('data-catid');
+      state.modal = { type: 'cat-edit', data: { catId: catId } };
+      pushNavState();
+      render();
+    } else if (action === 'back-to-cats') {
+      state.modal = { type: 'categories' };
+      render();
+    } else if (action === 'pick-emoji') {
+      const em = btn.getAttribute('data-emoji') || '🏷️';
+      const targetId = btn.getAttribute('data-target');
+      const targetEl = targetId ? document.getElementById(targetId) : null;
+      if (targetEl) targetEl.value = em;
+      if (state.modal && state.modal.type === 'categories') {
+        state.modal.data = Object.assign({}, state.modal.data || {}, { newEmoji: em });
+      } else if (state.modal && state.modal.type === 'cat-edit') {
+        state.modal.data = Object.assign({}, state.modal.data || {}, { draftIcon: em });
+      }
+      // Highlight selected emoji smoothly without losing typed category name
+      const box = btn.closest('.kf-emoji-grid');
+      if (box) {
+        box.querySelectorAll('.kf-emoji-btn').forEach(function (b) {
+          b.classList.toggle('active', b === btn);
+        });
+      }
+    } else if (action === 'save-subcat') {
+      const catId = btn.getAttribute('data-catid');
+      const subId = btn.getAttribute('data-subid');
+      const inp = document.getElementById('kf-sub-inp-' + subId);
+      const newName = inp ? String(inp.value || '').trim() : '';
+      if (!newName) {
+        showToast('小項目名を入力してください');
+        return;
+      }
+      const nextCats = (state.store.categoryGroups || []).map(function (c) {
+        if (c.id !== catId) return c;
+        return Object.assign({}, c, {
+          subCategories: (c.subCategories || []).map(function (sc) {
+            return sc.id === subId ? Object.assign({}, sc, { name: newName }) : sc;
+          })
+        });
+      });
+      commitStore(Object.assign({}, state.store, { categoryGroups: nextCats }), '小項目を保存しました');
+    } else if (action === 'delete-subcat') {
+      const catId = btn.getAttribute('data-catid');
+      const subId = btn.getAttribute('data-subid');
+      if (!window.confirm('この小項目を削除しますか？')) return;
+      const nextCats = (state.store.categoryGroups || []).map(function (c) {
+        if (c.id !== catId) return c;
+        return Object.assign({}, c, {
+          subCategories: (c.subCategories || []).filter(function (sc) { return sc.id !== subId; })
+        });
+      });
+      commitStore(Object.assign({}, state.store, { categoryGroups: nextCats }), '小項目を削除しました');
     } else if (action === 'confirm-reset-non-fixed') {
       const ok = window.confirm(
         '固定費（固定費ルールと固定費明細）だけを残して、収入・変動支出の明細をすべて消去します。よろしいですか？\n（※実行前の状態は自動バックアップに保存されます）'
@@ -3468,6 +3900,7 @@
       state.inputForm.subCategory = '';
       state.inputForm.linkedReserveId = '';
       state.inputForm.linkedReserveTouched = false;
+      state.voice.transcript = '';
       state.selectedMonth = tx.date.slice(0, 7);
       state.activeTab = 'home';
 
@@ -4011,11 +4444,52 @@
       const fd = new FormData(form);
       const name = String(fd.get('name') || '').trim();
       const icon = String(fd.get('icon') || '🏷️').trim() || '🏷️';
+      const catType = String(fd.get('catType') || 'expense') === 'income' ? 'income' : 'expense';
       if (!name) return;
       const nextCats = (state.store.categoryGroups || []).concat([
-        { id: 'cat-' + Date.now(), name: name, type: 'expense', color: '#64748B', icon: icon, subCategories: [] }
+        {
+          id: 'cat-' + Date.now(),
+          name: name,
+          type: catType,
+          color: catType === 'income' ? '#059669' : '#64748B',
+          icon: icon,
+          subCategories: []
+        }
       ]);
-      commitStore(Object.assign({}, state.store, { categoryGroups: nextCats }), 'カテゴリを追加しました');
+      if (state.modal && state.modal.data) state.modal.data.newEmoji = '🏷️';
+      commitStore(Object.assign({}, state.store, { categoryGroups: nextCats }), '「' + icon + ' ' + name + '」を追加しました');
+    }
+
+    else if (formId === 'kf-modal-cat-edit-form') {
+      const fd = new FormData(form);
+      const id = String(fd.get('id') || '');
+      const name = String(fd.get('name') || '').trim();
+      const icon = String(fd.get('icon') || '🏷️').trim() || '🏷️';
+      const catType = String(fd.get('catType') || 'expense') === 'income' ? 'income' : 'expense';
+      if (!id || !name) return;
+      const oldCat = (state.store.categoryGroups || []).find(function (c) { return c.id === id; });
+      const nextCats = (state.store.categoryGroups || []).map(function (c) {
+        return c.id === id ? Object.assign({}, c, { name: name, icon: icon, type: catType }) : c;
+      });
+      if (oldCat && state.inputForm.category === oldCat.name) {
+        state.inputForm.category = name;
+      }
+      if (state.modal && state.modal.data) state.modal.data.draftIcon = icon;
+      commitStore(Object.assign({}, state.store, { categoryGroups: nextCats }), '「' + icon + ' ' + name + '」を保存しました');
+    }
+
+    else if (formId === 'kf-modal-subcat-add-form') {
+      const fd = new FormData(form);
+      const catId = String(fd.get('catId') || '');
+      const subName = String(fd.get('subName') || '').trim();
+      if (!catId || !subName) return;
+      const nextCats = (state.store.categoryGroups || []).map(function (c) {
+        if (c.id !== catId) return c;
+        const subs = Array.isArray(c.subCategories) ? c.subCategories.slice() : [];
+        subs.push({ id: 'sub-' + Date.now(), name: subName, minorTags: [] });
+        return Object.assign({}, c, { subCategories: subs });
+      });
+      commitStore(Object.assign({}, state.store, { categoryGroups: nextCats }), '小項目「' + subName + '」を追加しました');
     }
 
     else if (formId === 'kf-modal-ai-settings-form') {

@@ -1020,4 +1020,61 @@ function createMockStorage(initial = {}) {
   console.log('PASS [19]: 友達用初期モード(?mode=starter)・既存データ絶対保護・自動バックアップ7世代＆安全JSON復元');
 }
 
+// =========================================================================
+// Test 20: 日本語音声入力パーサー（金額・漢数字・日付・口座・カテゴリ/小項目）
+// =========================================================================
+{
+  const store = StoreAPI.createDefaultStore(new Date('2026-12-20T00:00:00'));
+
+  // 1) スーパーで2380円カード払い
+  const v1 = StoreAPI.parseVoiceTranscript('スーパーで2380円カード払い', store, '2026-12-20');
+  assert.equal(v1.type, 'expense');
+  assert.equal(v1.amount, 2380);
+  assert.equal(v1.category, '食費');
+  assert.equal(v1.fromAccountId, 'acc-card-main');
+  assert.equal(v1.date, '2026-12-20');
+
+  // 2) 昨日ガソリン4500円クレジット
+  const v2 = StoreAPI.parseVoiceTranscript('昨日ガソリン4500円クレジット', store, '2026-12-20');
+  assert.equal(v2.date, '2026-12-19', '昨日 parses to yesterday');
+  assert.equal(v2.amount, 4500);
+  assert.equal(v2.category, '自動車');
+  assert.equal(v2.subCategory, 'ガソリン・駐車場');
+  assert.equal(v2.fromAccountId, 'acc-card-main');
+
+  // 3) コンビニでコーヒー420円ペイペイ
+  const v3 = StoreAPI.parseVoiceTranscript('コンビニでコーヒー420円ペイペイ', store, '2026-12-20');
+  assert.equal(v3.amount, 420);
+  assert.equal(v3.category, '食費');
+  assert.equal(v3.subCategory, 'コンビニ・カフェ');
+  assert.equal(v3.fromAccountId, 'acc-emoney-paypay');
+
+  // 4) 給料25万円みなと銀行 (income + 万)
+  const v4 = StoreAPI.parseVoiceTranscript('給料25万円みなと銀行', store, '2026-12-20');
+  assert.equal(v4.type, 'income');
+  assert.equal(v4.amount, 250000);
+  assert.equal(v4.toAccountId, 'acc-bank-minato');
+  assert.equal(v4.category, '収入');
+
+  // 5) 12月15日 三千五百円 ランチ 現金 (date digits MUST NOT be mistaken for amount, Kanji numeral!)
+  const v5 = StoreAPI.parseVoiceTranscript('12月15日 三千五百円 ランチ 現金', store, '2026-12-20');
+  assert.equal(v5.date, '2026-12-15');
+  assert.equal(v5.amount, 3500, 'Kanji 三千五百円 parses to 3500');
+  assert.equal(v5.category, '食費');
+  assert.equal(v5.subCategory, '外食・ランチ');
+  assert.equal(v5.fromAccountId, 'acc-cash-wallet');
+
+  // 6) 2万5千円 病院 現金
+  const v6 = StoreAPI.parseVoiceTranscript('2万5千円 病院 現金', store, '2026-12-20');
+  assert.equal(v6.amount, 25000);
+  assert.equal(v6.category, '医療・保険');
+
+  // 7) 1.5万円 ドラッグストア
+  const v7 = StoreAPI.parseVoiceTranscript('1.5万円 ドラッグストア', store, '2026-12-20');
+  assert.equal(v7.amount, 15000);
+  assert.equal(v7.category, '日用品・家族');
+
+  console.log('PASS [20]: 日本語音声入力パーサー（数字/漢数字/万円/日付/口座/カテゴリ＆小項目自動判定）');
+}
+
 console.log('\nALL TESTS PASSED!');

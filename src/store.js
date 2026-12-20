@@ -1205,6 +1205,263 @@
     };
   }
 
+  /**
+   * Parse natural Japanese voice transcript into structured household transaction fields.
+   * Works 100% offline/client-side without requiring an API key.
+   */
+  function parseJapaneseAmount(text) {
+    if (!text) return { amount: 0, matchedText: '' };
+    // Convert full-width digits & symbols to half-width
+    const norm = String(text)
+      .replace(/[０-９]/g, function (s) { return String.fromCharCode(s.charCodeAt(0) - 0xFEE0); })
+      .replace(/[，,]/g, '')
+      .replace(/．/g, '.');
+
+    // 1) Decimal 万円 (e.g. 2.5万円 / 1.2万)
+    const decMan = /(\d+\.\d+)\s*万(?:円)?/.exec(norm);
+    if (decMan) {
+      return { amount: Math.round(parseFloat(decMan[1]) * 10000), matchedText: decMan[0] };
+    }
+
+    // 2) Compound Japanese numeral with 万/千/百 (Arabic or Kanji digits, e.g. 2万5千円, 三千五百円, 25万円)
+    const kanjiDigit = { '〇': 0, '零': 0, '一': 1, '二': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9 };
+    function parseSmallChunk(s) {
+      if (!s) return 0;
+      if (/^\d+$/.test(s)) return Number(s);
+      let sum = 0;
+      let cur = 0;
+      for (let i = 0; i < s.length; i++) {
+        const ch = s[i];
+        if (ch >= '0' && ch <= '9') {
+          cur = cur * 10 + Number(ch);
+        } else if (Object.prototype.hasOwnProperty.call(kanjiDigit, ch)) {
+          cur = kanjiDigit[ch];
+        } else if (ch === '千') {
+          sum += (cur || 1) * 1000;
+          cur = 0;
+        } else if (ch === '百') {
+          sum += (cur || 1) * 100;
+          cur = 0;
+        } else if (ch === '十') {
+          sum += (cur || 1) * 10;
+          cur = 0;
+        }
+      }
+      return sum + cur;
+    }
+
+    const jpUnitRe = /([0-9〇零一二三四五六七八九十百千]+(?:万[0-9〇零一二三四五六七八九十百千]*|[千百][0-9〇零一二三四五六七八九十百]*))(?:円)?/;
+    const jpMatch = jpUnitRe.exec(norm);
+    if (jpMatch) {
+      const token = jpMatch[1];
+      let total = 0;
+      const manParts = token.split('万');
+      if (manParts.length === 2) {
+        total += (parseSmallChunk(manParts[0]) || 1) * 10000;
+        total += parseSmallChunk(manParts[1]);
+      } else {
+        total += parseSmallChunk(token);
+      }
+      if (total > 0) return { amount: total, matchedText: jpMatch[0] };
+    }
+
+    // 3) Explicit 円 amount (e.g. 2380円)
+    const yenMatch = /(\d+)\s*円/.exec(norm);
+    if (yenMatch) {
+      return { amount: Number(yenMatch[1]) || 0, matchedText: yenMatch[0] };
+    }
+
+    // 4) Fallback: standalone number >= 10
+    const numMatch = /(\d{2,8})/.exec(norm);
+    if (numMatch) {
+      return { amount: Number(numMatch[1]) || 0, matchedText: numMatch[0] };
+    }
+
+    return { amount: 0, matchedText: '' };
+  }
+
+  function parseVoiceTranscript(rawText, store, todayYMD) {
+    const today = todayYMD || CardBilling.todayYMD();
+    const todayParsed = CardBilling.parseYMD(today);
+    const original = String(rawText || '').trim();
+    if (!original) return null;
+
+    // Normalize full-width digits for parsing
+    let work = original
+      .replace(/[０-９]/g, function (s) { return String.fromCharCode(s.charCodeAt(0) - 0xFEE0); })
+      .replace(/[，,]/g, '');
+
+    // 1) Extract Date FIRST (so month/day numbers are never mistaken for yen amount!)
+    let date = today;
+    const mdMatch = /(\d{1,2})月(\d{1,2})日/.exec(work);
+    if (mdMatch) {
+      const m = Math.max(1, Math.min(12, Number(mdMatch[1])));
+      const d = Math.max(1, Math.min(31, Number(mdMatch[2])));
+      const y = todayParsed ? todayParsed.year : new Date().getFullYear();
+      date = CardBilling.formatYMD(y, m, CardBilling.clampDay(y, m, d));
+      work = work.replace(mdMatch[0], ' ');
+    } else if (/一昨日|おととい/.test(work)) {
+      const dt = new Date(todayParsed.year, todayParsed.month - 1, todayParsed.day - 2);
+      date = CardBilling.formatYMD(dt.getFullYear(), dt.getMonth() + 1, dt.getDate());
+      work = work.replace(/一昨日|おととい/g, ' ');
+    } else if (/昨日|きのう/.test(work)) {
+      const dt = new Date(todayParsed.year, todayParsed.month - 1, todayParsed.day - 1);
+      date = CardBilling.formatYMD(dt.getFullYear(), dt.getMonth() + 1, dt.getDate());
+      work = work.replace(/昨日|きのう/g, ' ');
+    } else if (/今日|きょう/.test(work)) {
+      work = work.replace(/今日|きょう/g, ' ');
+    }
+
+    // 2) Extract Amount
+    const amtRes = parseJapaneseAmount(work);
+    if (amtRes.matchedText) {
+      work = work.replace(amtRes.matchedText, ' ');
+    }
+
+    // 3) Detect Transaction Type
+    const lower = original.toLowerCase();
+    let type = 'expense';
+    if (/給料|給与|ボーナス|賞与|収入|臨時収入|キャッシュバック|還付|配当|お小遣いもら/.test(original)) {
+      type = 'income';
+    } else if (/チャージ|振替|資金移動/.test(original)) {
+      type = 'transfer';
+    }
+
+    // 4) Match Account (fromAccountId / toAccountId)
+    const accounts = (store && Array.isArray(store.accounts)) ? store.accounts : [];
+    const nonRes = accounts.filter(function (a) { return a.type !== 'reserve'; });
+    let matchedAcc = null;
+    let matchedAccToken = '';
+
+    // 4a. Direct match against registered account names (longest name first so ハローズカード beats カード)
+    const sortedAccs = nonRes.slice().sort(function (a, b) {
+      return String(b.name || '').length - String(a.name || '').length;
+    });
+    for (let i = 0; i < sortedAccs.length; i++) {
+      const acc = sortedAccs[i];
+      const nm = String(acc.name || '').trim();
+      if (nm && lower.includes(nm.toLowerCase())) {
+        matchedAcc = acc;
+        matchedAccToken = nm;
+        break;
+      }
+      // Partial bank / card stem match (e.g. みなと, 三井住友, 楽天, ハローズ, トライアル)
+      const stem = nm.replace(/銀行|バンク|カード|（.*?）|\(.*?\)/g, '').trim();
+      if (stem.length >= 2 && lower.includes(stem.toLowerCase())) {
+        // Don't let store name ハローズ override explicit クレジット/現金 if user said ハローズで現金払い
+        if (acc.type === 'emoney' && /現金|財布|クレジット|クレカ/.test(original)) continue;
+        matchedAcc = acc;
+        matchedAccToken = stem;
+        break;
+      }
+    }
+
+    // 4b. Common spoken payment aliases
+    if (!matchedAcc) {
+      if (/ペイペイ|paypay/.test(lower)) {
+        matchedAcc = nonRes.find(function (a) { return /paypay|ペイペイ/i.test(a.name); }) || null;
+        matchedAccToken = 'ペイペイ';
+      } else if (/クレジット|クレカ|カード払い|カードで|カード/.test(original)) {
+        matchedAcc = nonRes.find(function (a) { return a.type === 'credit_card'; }) || null;
+        matchedAccToken = 'カード';
+      } else if (/現金|財布|げんきん|キャッシュ/.test(original)) {
+        matchedAcc = nonRes.find(function (a) { return a.type === 'cash'; }) || null;
+        matchedAccToken = '現金';
+      } else if (/銀行|口座/.test(original)) {
+        matchedAcc = nonRes.find(function (a) { return a.type === 'bank'; }) || null;
+        matchedAccToken = '銀行';
+      }
+    }
+
+    // 5) Match Category & SubCategory against user's categoryGroups + rich Japanese keyword map
+    const catGroups = ((store && Array.isArray(store.categoryGroups)) ? store.categoryGroups : []).filter(function (c) {
+      return type === 'income' ? c.type === 'income' : c.type !== 'income';
+    });
+    let matchedCat = '';
+    let matchedSub = '';
+
+    // 5a. Direct match against user's minorTags, subCategories, and category names
+    for (let i = 0; i < catGroups.length && !matchedCat; i++) {
+      const c = catGroups[i];
+      const subs = Array.isArray(c.subCategories) ? c.subCategories : [];
+      for (let j = 0; j < subs.length && !matchedCat; j++) {
+        const sc = subs[j];
+        const tags = Array.isArray(sc.minorTags) ? sc.minorTags : [];
+        for (let k = 0; k < tags.length; k++) {
+          if (tags[k] && lower.includes(String(tags[k]).toLowerCase())) {
+            matchedCat = c.name;
+            matchedSub = sc.name;
+            break;
+          }
+        }
+        if (!matchedCat && sc.name && lower.includes(String(sc.name).toLowerCase())) {
+          matchedCat = c.name;
+          matchedSub = sc.name;
+        }
+      }
+      if (!matchedCat && c.name && lower.includes(String(c.name).toLowerCase())) {
+        matchedCat = c.name;
+      }
+    }
+
+    // 5b. Built-in Japanese lifestyle keyword fallback
+    if (!matchedCat && type === 'expense') {
+      const kwRules = [
+        { re: /スーパー|ハローズ|トライアル|イオン|業務スーパー|食料|食材|野菜|肉|魚|弁当|パン|お米|米/, catRe: /食費/, subRe: /スーパー|食料/ },
+        { re: /コンビニ|セブン|ローソン|ファミマ|カフェ|スタバ|コーヒー|自販機|ジュース|お茶/, catRe: /食費/, subRe: /コンビニ|カフェ/ },
+        { re: /ランチ|昼飯|昼食|外食|夕食|ディナー|ラーメン|寿司|マック|焼肉|居酒屋|レストラン|うどん|定食/, catRe: /食費/, subRe: /外食|ランチ/ },
+        { re: /おやつ|お菓子|チョコ|スイーツ|アイス|夜勤/, catRe: /食費/, subRe: /おやつ|夜勤/ },
+        { re: /ガソリン|給油|エネオス|出光|駐車場|パーキング|高速|etc|洗車|車検|タイヤ|オイル/i, catRe: /自動車|交通|車/, subRe: /ガソリン|車検|交通/ },
+        { re: /ドラッグストア|薬局|洗剤|シャンプー|ティッシュ|トイレットペーパー|日用品|消耗品|ダイソー|セリア|100均|アマゾン|amazon|楽天/i, catRe: /日用品/, subRe: /ドラッグ|日用品|消耗品/ },
+        { re: /電気代|電気|ガス代|水道代|水道|光熱費/, catRe: /水道|光熱/, subRe: /電気|光熱/ },
+        { re: /病院|クリニック|診察|歯医者|歯科|薬|処方箋|整骨院|医療|保険/, catRe: /医療|保険/, subRe: /病院|薬/ },
+        { re: /スマホ|携帯|通信|wi-fi|wifi|ネット代|サブスク/i, catRe: /通信|教養|仕事/, subRe: /スマホ|サブスク|ツール/ },
+        { re: /本|書籍|参考書|資格|講座|勉強|セミナー/, catRe: /教養|仕事|教育/, subRe: /投資|資格|仕事/ },
+        { re: /家賃|ローン|管理費|固定資産税/, catRe: /住宅|家賃/, subRe: /ローン|家賃|管理/ },
+        { re: /映画|ゲーム|旅行|ホテル|カラオケ|飲み会|プレゼント|服|美容院|散髪|カット/, catRe: /趣味|交際|日用品/, subRe: /趣味|レジャー/ }
+      ];
+      for (let i = 0; i < kwRules.length; i++) {
+        if (kwRules[i].re.test(original)) {
+          const cObj = catGroups.find(function (c) { return kwRules[i].catRe.test(c.name); });
+          if (cObj) {
+            matchedCat = cObj.name;
+            const scObj = (cObj.subCategories || []).find(function (s) { return kwRules[i].subRe.test(s.name); });
+            if (scObj) matchedSub = scObj.name;
+            break;
+          }
+        }
+      }
+    } else if (!matchedCat && type === 'income' && catGroups.length > 0) {
+      matchedCat = catGroups[0].name;
+      const scObj = (catGroups[0].subCategories || []).find(function (s) {
+        return (/給料|給与|ボーナス|賞与/.test(original) ? /給与|賞与/ : /臨時|ポイント|その他/).test(s.name);
+      });
+      if (scObj) matchedSub = scObj.name;
+    }
+
+    // 6) Clean spoken memo/description
+    let desc = work
+      .replace(/クレジットカード|クレジット払い|クレジット|クレカ払い|クレカ|カード払い|カードで|現金払い|現金で|現金|ペイペイ払い|ペイペイで|ペイペイ|paypay払い|paypayで|paypay/gi, ' ')
+      .replace(/で支払った|で払った|払った|支払い|支払った|買った|購入|使った|に入金|入った|もらった/g, ' ')
+      .replace(/^[でのをはにが、。・\s]+|[でのをはにが、。・\s]+$/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!desc) desc = matchedSub || matchedCat || original;
+
+    return {
+      rawText: original,
+      type: type,
+      amount: amtRes.amount,
+      date: date,
+      category: matchedCat,
+      subCategory: matchedSub,
+      fromAccountId: type !== 'income' && matchedAcc ? matchedAcc.id : '',
+      toAccountId: type === 'income' && matchedAcc ? matchedAcc.id : '',
+      accountName: matchedAcc ? matchedAcc.name : matchedAccToken,
+      description: desc
+    };
+  }
+
   return {
     STORE_KEY_PRIMARY: STORE_KEY_PRIMARY,
     STORE_KEY_LEGACY: STORE_KEY_LEGACY,
@@ -1233,6 +1490,7 @@
     saveSettings: saveSettings,
     getAvailableYears: getAvailableYears,
     computeAnnualSummary: computeAnnualSummary,
-    createBalanceAdjustmentTx: createBalanceAdjustmentTx
+    createBalanceAdjustmentTx: createBalanceAdjustmentTx,
+    parseVoiceTranscript: parseVoiceTranscript
   };
 });
