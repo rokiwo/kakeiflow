@@ -971,6 +971,13 @@
 
   function loadSettings(storage) {
     const st = storage || (typeof localStorage !== 'undefined' ? localStorage : null);
+    const defaultUiPrefs = {
+      showNisa: true,
+      showIdeco: true,
+      showLoans: true,
+      showReserves: true,
+      showVoiceInput: true
+    };
     const def = {
       geminiApiKey: '',
       geminiModel: 'gemini-2.5-flash',
@@ -979,13 +986,18 @@
       gasWebhookUrl: '',
       autoRegisterFixedOnFirst: true,
       lastBackupAt: '',
-      starterWelcomeDismissed: false
+      starterWelcomeDismissed: false,
+      defaultFromAccountId: '',
+      defaultToAccountId: '',
+      uiPrefs: defaultUiPrefs
     };
     if (!st) return def;
     for (let i = 0; i < SETTINGS_SEARCH_KEYS.length; i++) {
       const parsed = decodeSettings(st.getItem(SETTINGS_SEARCH_KEYS[i]));
       if (parsed && typeof parsed === 'object') {
-        return Object.assign({}, def, parsed);
+        const merged = Object.assign({}, def, parsed);
+        merged.uiPrefs = Object.assign({}, defaultUiPrefs, (parsed.uiPrefs && typeof parsed.uiPrefs === 'object') ? parsed.uiPrefs : {});
+        return merged;
       }
     }
     return def;

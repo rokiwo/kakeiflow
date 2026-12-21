@@ -1077,4 +1077,53 @@ function createMockStorage(initial = {}) {
   console.log('PASS [20]: 日本語音声入力パーサー（数字/漢数字/万円/日付/口座/カテゴリ＆小項目自動判定）');
 }
 
+// =========================================================================
+// Test 21: UIカスタム（NISA/iDeCo/ローン表示切替）＆デフォルト支払い設定の保存・復元
+// =========================================================================
+{
+  const map = new Map();
+  const mockSt = {
+    getItem: (k) => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => map.set(k, String(v))
+  };
+
+  // Defaults are all true for backward compatibility
+  const defSettings = StoreAPI.loadSettings(mockSt);
+  assert.equal(defSettings.uiPrefs.showNisa, true);
+  assert.equal(defSettings.uiPrefs.showIdeco, true);
+  assert.equal(defSettings.uiPrefs.showLoans, true);
+  assert.equal(defSettings.defaultFromAccountId, '');
+
+  // Save custom UI toggles + default payment accounts
+  const customSettings = Object.assign({}, defSettings, {
+    defaultFromAccountId: 'acc-emoney-paypay',
+    defaultToAccountId: 'acc-bank-ja',
+    uiPrefs: {
+      showNisa: true,
+      showIdeco: false,
+      showLoans: false,
+      showReserves: true,
+      showVoiceInput: true
+    }
+  });
+  StoreAPI.saveSettings(customSettings, mockSt);
+
+  const reloaded = StoreAPI.loadSettings(mockSt);
+  assert.equal(reloaded.defaultFromAccountId, 'acc-emoney-paypay');
+  assert.equal(reloaded.defaultToAccountId, 'acc-bank-ja');
+  assert.equal(reloaded.uiPrefs.showNisa, true);
+  assert.equal(reloaded.uiPrefs.showIdeco, false);
+  assert.equal(reloaded.uiPrefs.showLoans, false);
+
+  // Portable backup preserves uiPrefs & default payment settings
+  const store = StoreAPI.createDefaultStore(new Date('2026-12-21T00:00:00'));
+  const payload = StoreAPI.buildBackupPayload(store, reloaded, false);
+  const restored = StoreAPI.parseBackupPayload(payload, '2026-12-21');
+  assert.equal(restored.settings.defaultFromAccountId, 'acc-emoney-paypay');
+  assert.equal(restored.settings.uiPrefs.showLoans, false);
+  assert.equal(restored.settings.uiPrefs.showIdeco, false);
+
+  console.log('PASS [21]: UIカスタム（NISA/iDeCo/ローン表示切替）＆デフォルト支払い設定の保存・バックアップ復元');
+}
+
 console.log('\nALL TESTS PASSED!');
