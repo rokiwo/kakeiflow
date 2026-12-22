@@ -2707,6 +2707,26 @@ details.kf-details[open] summary::after {
       ]
     },
     {
+      id: 'cat-clothes', name: '衣服・美容', type: 'expense', color: '#EC4899', icon: '👕',
+      subCategories: [
+        { id: 'sub-clothes-wear', name: '衣類・ファッション', minorTags: ['服', '靴', '下着'] },
+        { id: 'sub-clothes-beauty', name: '美容・コスメ', minorTags: ['美容院', '化粧品', 'スキンケア'] }
+      ]
+    },
+    {
+      id: 'cat-hobby', name: '趣味・娯楽・交際', type: 'expense', color: '#8B5CF6', icon: '🎁',
+      subCategories: [
+        { id: 'sub-hobby-goods', name: '趣味・雑貨', minorTags: ['書籍', '雑貨', '趣味'] },
+        { id: 'sub-hobby-social', name: 'レジャー・交際', minorTags: ['レジャー', 'プレゼント', '手土産'] }
+      ]
+    },
+    {
+      id: 'cat-misc', name: 'その他・雑費', type: 'expense', color: '#94A3B8', icon: '📦',
+      subCategories: [
+        { id: 'sub-misc-other', name: 'その他', minorTags: ['雑費', '手数料'] }
+      ]
+    },
+    {
       id: 'cat-income', name: '収入', type: 'income', color: '#059669', icon: '💴',
       subCategories: [
         { id: 'sub-inc-salary', name: '給与', minorTags: ['月給', '夜勤手当', '賞与'] },
@@ -2720,6 +2740,27 @@ details.kf-details[open] summary::after {
     { id: 'acc-bank-ja', name: 'JAバンク', type: 'bank', icon: '🏦', balance: 0, color: '#16A34A' },
     { id: 'acc-bank-smbc', name: '三井住友銀行', type: 'bank', icon: '🏦', balance: 0, color: '#047857' }
   ];
+
+  const EXTRA_RECEIPT_CATEGORY_IDS = ['cat-clothes', 'cat-hobby', 'cat-misc'];
+
+  function ensureExtraReceiptCategories(groups) {
+    const list = Array.isArray(groups) ? groups.slice() : [];
+    const existingIds = new Set(list.map(function (c) { return c && c.id; }));
+    const existingNames = new Set(list.map(function (c) { return c && c.name; }));
+    const toAdd = DEFAULT_CATEGORIES.filter(function (c) {
+      return EXTRA_RECEIPT_CATEGORY_IDS.indexOf(c.id) !== -1 &&
+        !existingIds.has(c.id) &&
+        !existingNames.has(c.name);
+    }).map(function (c) { return JSON.parse(JSON.stringify(c)); });
+    if (toAdd.length === 0) return list;
+    const incomeIdx = list.findIndex(function (c) { return c && c.type === 'income'; });
+    if (incomeIdx >= 0) {
+      list.splice.apply(list, [incomeIdx, 0].concat(toAdd));
+    } else {
+      Array.prototype.push.apply(list, toAdd);
+    }
+    return list;
+  }
 
   function isExternalInvestmentReserve(accId) {
     return accId === 'acc-res-nisa' || accId === 'acc-res-ideco';
@@ -3327,10 +3368,11 @@ details.kf-details[open] summary::after {
         recurringRules: Array.isArray(rawStore.recurringRules)
           ? rawStore.recurringRules
           : def.recurringRules,
-        categoryGroups:
+        categoryGroups: ensureExtraReceiptCategories(
           Array.isArray(rawStore.categoryGroups) && rawStore.categoryGroups.length > 0
             ? rawStore.categoryGroups
-            : def.categoryGroups,
+            : def.categoryGroups
+        ),
         sinkingFunds: Array.isArray(rawStore.sinkingFunds) ? rawStore.sinkingFunds : [],
         cardSettlements: Array.isArray(rawStore.cardSettlements) ? rawStore.cardSettlements : [],
         investmentAccounts: Investments.normalizeInvestmentAccounts(rawStore),
@@ -3640,10 +3682,11 @@ details.kf-details[open] summary::after {
       recurringRules: Array.isArray(rawStore.recurringRules)
         ? rawStore.recurringRules
         : def.recurringRules,
-      categoryGroups:
+      categoryGroups: ensureExtraReceiptCategories(
         Array.isArray(rawStore.categoryGroups) && rawStore.categoryGroups.length > 0
           ? rawStore.categoryGroups
-          : def.categoryGroups,
+          : def.categoryGroups
+      ),
       sinkingFunds: Array.isArray(rawStore.sinkingFunds) ? rawStore.sinkingFunds : [],
       cardSettlements: Array.isArray(rawStore.cardSettlements) ? rawStore.cardSettlements : [],
       investmentAccounts: Investments.normalizeInvestmentAccounts(rawStore),

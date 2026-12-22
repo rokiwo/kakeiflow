@@ -27,12 +27,25 @@
     }
   }
 
+  const DEFAULT_RECEIPT_HUB_GAS_URL =
+    'https://script.google.com/macros/s/AKfycbyY3xqAnhJdvk9gd8Tf1ZU36cp_764ChF9tW7ZGlg8jK5a6y8-9Ssi4EcfB5UfA_dfBCQ/exec';
+  const DEFAULT_RECEIPT_HUB_PASSCODE = 'fridge2026';
+
   function getKakeiSettings() {
     for (const k of SECURE_KEYS) {
       const s = decodeSettings(localStorage.getItem(k));
-      if (s) return s;
+      if (s) {
+        if (!s.receiptHubGasUrl) s.receiptHubGasUrl = DEFAULT_RECEIPT_HUB_GAS_URL;
+        if (!s.receiptHubPasscode) s.receiptHubPasscode = DEFAULT_RECEIPT_HUB_PASSCODE;
+        return s;
+      }
     }
-    return { gasWebhookUrl: '', geminiApiKey: '' };
+    return {
+      gasWebhookUrl: '',
+      geminiApiKey: '',
+      receiptHubGasUrl: DEFAULT_RECEIPT_HUB_GAS_URL,
+      receiptHubPasscode: DEFAULT_RECEIPT_HUB_PASSCODE
+    };
   }
 
   function saveKakeiSettings(patch) {
@@ -117,14 +130,126 @@
     document.body.appendChild(modal);
 
     let lastSyncData = null;
+    let lastReceiptHubData = null;
 
     function openGasModal() {
       modal.style.display = 'flex';
       renderModal();
       const s = getKakeiSettings();
+      if (s.receiptHubGasUrl && s.receiptHubGasUrl.trim()) {
+        fetchReceiptHubPending();
+      }
       if (s.gasWebhookUrl && s.gasWebhookUrl.trim()) {
         fetchGasStatus();
       }
+    }
+
+    async function fetchReceiptHubPending() {
+      const s = getKakeiSettings();
+      const url = (s.receiptHubGasUrl || DEFAULT_RECEIPT_HUB_GAS_URL).trim();
+      const pass = (s.receiptHubPasscode || DEFAULT_RECEIPT_HUB_PASSCODE).trim();
+      const hubBox = document.getElementById('kf-hub-status-msg');
+      if (hubBox) hubBox.textContent = '🔄 レシートまとめ登録から確定済み明細を確認中...';
+      try {
+        const sep = url.includes('?') ? '&' : '?';
+        const res = await fetch(url + sep + 'action=kakeiboPending&passcode=' + encodeURIComponent(pass), { method: 'GET' });
+        const data = await res.json();
+        if (!data || (data.status !== 'ok' && !data.ok)) {
+          throw new Error((data && (data.message || data.error)) || '取得エラー');
+        }
+        lastReceiptHubData = data;
+        renderModal();
+      } catch (err) {
+        if (hubBox) hubBox.textContent = '⚠️ レシート連携取得エラー: ' + err.message;
+      }
+    }
+
+    async function handleImportFromReceiptHub() {
+      if (!lastReceiptHubData || !Array.isArray(lastReceiptHubData.kakeiFlowTransactions)) return;
+      const store = getKakeiStore();
+      if (!store || !Array.isArray(store.transactions)) {
+        alert('KakeiFlowのデータストアが見つかりません。');
+        return;
+      }
+      const existingIds = new Set(store.transactions.map(function (t) { return t.id; }));
+      const newTxs = lastReceiptHubData.kakeiFlowTransactions.filter(function (t) {
+        return t.amount !== 0 && !existingIds.has(t.id);
+      });
+      if (newTxs.length === 0) {
+        alert('未取り込みのレシート明細はありません。');
+        return;
+      }
+
+      let accounts = Array.isArray(store.accounts) ? store.accounts.slice() : [];
+      const fallbackAcc =
+        accounts.find(function (a) { return a.id === 'acc-cash-wallet'; }) ||
+        accounts.find(function (a) { return a.type !== 'reserve'; }) ||
+        accounts[0];
+      const fallbackAccId = fallbackAcc ? fallbackAcc.id : '';
+      const addedTxs = [];
+
+      newTxs.forEach(function (rawTx) {
+        let resolvedFromId = rawTx.fromAccountId || fallbackAccId;
+        if (!accounts.some(function (a) { return a.id === resolvedFromId; })) {
+          resolvedFromId = fallbackAccId;
+        }
+        let finalFromId = resolvedFromId;
+        let linkedTarget = undefined;
+        if (window.KFStore && typeof window.KFStore.findAutoMatchingReserve === 'function') {
+          const matchedRes = window.KFStore.findAutoMatchingReserve(
+            accounts,
+            rawTx.category,
+            rawTx.subCategory,
+            rawTx.description
+          );
+          if (matchedRes && resolvedFromId !== matchedRes.id) {
+            finalFromId = matchedRes.id;
+            linkedTarget = resolvedFromId;
+          }
+        }
+        const tx = {
+          id: rawTx.id,
+          type: 'expense',
+          date: rawTx.date,
+          amount: rawTx.amount,
+          fromAccountId: finalFromId,
+          linkedBankAccountId: linkedTarget,
+          category: rawTx.category,
+          subCategory: rawTx.subCategory || '',
+          minorCategory: rawTx.minorCategory || '',
+          description: rawTx.description || rawTx.storeName || '',
+          source: 'ai',
+          createdAt: new Date().toISOString()
+        };
+        if (window.KFStore && typeof window.KFStore.applyTransactionToAccounts === 'function') {
+          accounts = window.KFStore.applyTransactionToAccounts(accounts, tx, 1);
+        }
+        addedTxs.push(tx);
+      });
+
+      store.accounts = accounts;
+      store.transactions = addedTxs.concat(store.transactions);
+      saveKakeiStore(store);
+
+      // GAS側にも「取込済」フラグを記録（失敗してもローカルID重複防止があるため安全）
+      try {
+        const s = getKakeiSettings();
+        const url = (s.receiptHubGasUrl || DEFAULT_RECEIPT_HUB_GAS_URL).trim();
+        const pass = (s.receiptHubPasscode || DEFAULT_RECEIPT_HUB_PASSCODE).trim();
+        await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({
+            action: 'markKakeiboImported',
+            passcode: pass,
+            txIds: addedTxs.map(function (t) { return t.id; })
+          })
+        });
+      } catch (ignore) {}
+
+      lastReceiptHubData = null;
+      modal.style.display = 'none';
+      window.dispatchEvent(new CustomEvent('kakeiflow:store-updated', { detail: { addedCount: addedTxs.length } }));
     }
 
     window.openKakeiGasSyncModal = openGasModal;
@@ -397,6 +522,21 @@
       const allGasTxs = (lastSyncData && lastSyncData.kakeiFlowTransactions) || [];
       const unimportedTxs = allGasTxs.filter(function (t) { return t.amount !== 0 && !existingIds.has(t.id); });
 
+      const hubTxs = (lastReceiptHubData && Array.isArray(lastReceiptHubData.kakeiFlowTransactions))
+        ? lastReceiptHubData.kakeiFlowTransactions.filter(function (t) { return t.amount !== 0 && !existingIds.has(t.id); })
+        : [];
+      const accNameMap = {};
+      (store.accounts || []).forEach(function (a) { accNameMap[a.id] = (a.icon ? a.icon + ' ' : '') + a.name; });
+      const hubPreviewHtml = hubTxs.slice(0, 12).map(function (t) {
+        const accLabel = accNameMap[t.fromAccountId] || t.fromAccountId || '現金';
+        return '<div style="display:flex;justify-content:space-between;align-items:center;font-size:11px;padding:4px 0;border-bottom:1px dashed rgba(15,23,42,0.1);">' +
+          '<div><strong>' + t.date + '</strong> ' + (t.description || t.storeName) +
+          ' <span style="background:#fff;padding:1px 6px;border-radius:6px;font-weight:700;font-size:10px;">' + t.category + '</span>' +
+          ' <span style="color:#475569;font-size:10px;">(' + accLabel + ')</span></div>' +
+          '<div style="font-weight:900;color:#0F172A;">¥' + Number(t.amount).toLocaleString() + '</div>' +
+        '</div>';
+      }).join('');
+
       // レシート（fileId）単位にグルーピングして表示
       const receiptGroupsMap = new Map();
       ((lastSyncData && lastSyncData.items) || []).forEach(function (item) {
@@ -444,7 +584,32 @@
           '<div id="kf-gas-status-msg" style="margin-top:12px;padding:10px 12px;border-radius:12px;background:#F8FAFC;border:1px solid #E2E8F0;font-size:12px;font-weight:700;">',
             lastSyncData
               ? '<span style="color:#059669;">✅ 最終同期: ' + lastSyncData.syncedAt + '</span>'
-              : '<span style="color:#64748B;">💡 下のボタンからスマホ写真の直接投入や、スプレッドシートの反映状況確認ができます。</span>',
+              : '<span style="color:#64748B;">💡 「レシートまとめ登録」アプリで確定した明細をここからワンタップで家計簿へ反映できます。</span>',
+          '</div>',
+
+          // ★ レシートまとめ登録（共通GAS）からの確定済み明細取り込みカード
+          '<div style="margin-top:14px;padding:14px;border-radius:16px;background:linear-gradient(135deg,#EFF6FF 0%,#DBEAFE 100%);border:2px solid #93C5FD;">',
+            '<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">',
+              '<div>',
+                '<div style="font-size:13px;font-weight:900;color:#1E3A8A;">🧾 レシートまとめ登録からの確定済み明細</div>',
+                '<div id="kf-hub-status-msg" style="font-size:11px;color:#1D4ED8;margin-top:2px;font-weight:700;">',
+                  lastReceiptHubData
+                    ? ('未取り込み: ' + hubTxs.length + '件（引き落とし先・カテゴリ反映済み）')
+                    : '確認中...',
+                '</div>',
+              '</div>',
+              '<div style="display:flex;gap:6px;">',
+                '<button id="kf-hub-refresh-btn" type="button" style="background:#fff;color:#1E40AF;border:1px solid #93C5FD;border-radius:10px;padding:7px 10px;font-size:11px;font-weight:800;cursor:pointer;">🔄 再読込</button>',
+                '<button id="kf-hub-import-btn" type="button" ' + (hubTxs.length === 0 ? 'disabled style="background:#94A3B8;color:#fff;border:none;border-radius:10px;padding:7px 12px;font-size:12px;font-weight:900;cursor:not-allowed;"' : 'style="background:#2563EB;color:#fff;border:none;border-radius:10px;padding:7px 14px;font-size:12px;font-weight:900;cursor:pointer;"') + '>📥 ' + hubTxs.length + '件を家計簿へ反映</button>',
+              '</div>',
+            '</div>',
+            hubTxs.length > 0
+              ? '<div style="margin-top:8px;background:rgba(255,255,255,0.85);border-radius:10px;padding:8px 10px;max-height:170px;overflow-y:auto;">' + hubPreviewHtml + '</div>'
+              : '',
+            '<div style="margin-top:8px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">',
+              '<input id="kf-hub-passcode-input" type="password" placeholder="レシピ帳と同じ合言葉" value="' + (s.receiptHubPasscode || '') + '" style="flex:1;min-width:140px;padding:6px 8px;border-radius:8px;border:1px solid #93C5FD;font-size:11px;background:#fff;" />',
+              '<button id="kf-hub-save-pass-btn" type="button" style="background:#1E40AF;color:#fff;border:none;border-radius:8px;padding:6px 10px;font-size:11px;font-weight:800;cursor:pointer;">合言葉を保存して再読込</button>',
+            '</div>',
           '</div>',
 
           // ① スマホ写真・カメラから未処理フォルダへ直接投入（Googleフォト連携）
@@ -568,6 +733,21 @@
       // イベントバインド
       const closeBtn = document.getElementById('kf-gas-close-btn');
       if (closeBtn) closeBtn.onclick = function () { modal.style.display = 'none'; };
+
+      const hubRefreshBtn = document.getElementById('kf-hub-refresh-btn');
+      if (hubRefreshBtn) hubRefreshBtn.onclick = fetchReceiptHubPending;
+
+      const hubImportBtn = document.getElementById('kf-hub-import-btn');
+      if (hubImportBtn) hubImportBtn.onclick = handleImportFromReceiptHub;
+
+      const hubSavePassBtn = document.getElementById('kf-hub-save-pass-btn');
+      if (hubSavePassBtn) {
+        hubSavePassBtn.onclick = function () {
+          const v = (document.getElementById('kf-hub-passcode-input').value || '').trim();
+          saveKakeiSettings({ receiptHubPasscode: v });
+          fetchReceiptHubPending();
+        };
+      }
 
       const fileInput = document.getElementById('kf-gas-file-input');
       let immediateMode = false;
