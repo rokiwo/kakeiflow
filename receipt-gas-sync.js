@@ -94,7 +94,7 @@
         z-index: 80;
         background: rgba(15, 23, 42, 0.65);
         backdrop-filter: blur(4px);
-        padding: 10px;
+        padding: calc(10px + env(safe-area-inset-top, 0px)) 10px calc(16px + env(safe-area-inset-bottom, 0px));
         overflow-y: auto;
         overflow-x: hidden;
         align-items: flex-start;
@@ -617,7 +617,7 @@
       sheet.innerHTML =
         '<div class="kfr-head">' +
           '<div>' +
-            '<h3 class="kfr-title">🧾 未確認レシート（家計簿反映） <span style="font-size:11px;font-weight:800;color:#2563EB;">v7.0.0</span></h3>' +
+            '<h3 class="kfr-title">🧾 未確認レシート（家計簿反映） <span style="font-size:11px;font-weight:800;color:#2563EB;">v7.0.1</span></h3>' +
             '<p class="kfr-sub">自分のレシートだけ表示・引き落とし先と税込合計を確認して反映</p>' +
           '</div>' +
           '<button id="kf-gas-close-btn" class="kfr-close" type="button">✕</button>' +
