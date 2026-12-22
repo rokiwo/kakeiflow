@@ -301,6 +301,8 @@
     let reviewBatches = [];
     let statusMessage = '';
     let isBusy = false;
+    let discardConfirmBatchId = '';
+    let discardConfirmTimer = null;
 
     function openGasModal() {
       modal.style.display = 'flex';
@@ -470,7 +472,18 @@
     async function handleDiscardBatch(batchIndex) {
       const batch = reviewBatches[batchIndex];
       if (!batch || isBusy) return;
-      if (!window.confirm('このレシートの家計簿確認待ちを破棄しますか？（レシピ帳の在庫確認待ちはそのまま残ります）')) return;
+      if (discardConfirmBatchId !== batch.batchId) {
+        discardConfirmBatchId = batch.batchId;
+        clearTimeout(discardConfirmTimer);
+        discardConfirmTimer = setTimeout(function () {
+          discardConfirmBatchId = '';
+          renderModal();
+        }, 4000);
+        renderModal();
+        return;
+      }
+      discardConfirmBatchId = '';
+      clearTimeout(discardConfirmTimer);
 
       isBusy = true;
       renderModal();
@@ -653,11 +666,12 @@
           batchBox.appendChild(card);
         });
 
+        const isArmed = discardConfirmBatchId === batch.batchId;
         const actBar = document.createElement('div');
         actBar.className = 'kfr-actions';
         actBar.innerHTML =
           '<button type="button" class="kfr-btn kfr-btn-success" style="flex:2;" ' + (isBusy ? 'disabled' : '') + '>✅ 確定して家計簿へ反映</button>' +
-          '<button type="button" class="kfr-btn kfr-btn-danger" style="flex:1;" ' + (isBusy ? 'disabled' : '') + '>🗑️ 破棄</button>';
+          '<button type="button" class="kfr-btn kfr-btn-danger" style="flex:1;' + (isArmed ? 'background:#DC2626;color:#fff;' : '') + '" ' + (isBusy ? 'disabled' : '') + '>' + (isArmed ? '⚠️ 本当に破棄？' : '🗑️ 破棄') + '</button>';
         actBar.querySelector('.kfr-btn-success').onclick = function () { handleCommitBatchToKakeiFlow(bIdx); };
         actBar.querySelector('.kfr-btn-danger').onclick = function () { handleDiscardBatch(bIdx); };
         batchBox.appendChild(actBar);
