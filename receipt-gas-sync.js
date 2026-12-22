@@ -299,6 +299,7 @@
     document.body.appendChild(modal);
 
     let reviewBatches = [];
+    let pendingLedgerTxs = [];
     let statusMessage = '';
     let isBusy = false;
     let discardConfirmBatchId = '';
@@ -320,6 +321,7 @@
 
       if (!owner || !pass) {
         reviewBatches = [];
+        pendingLedgerTxs = [];
         statusMessage = '👤 利用者（ゆうと／さや）とレシピ帳の合言葉を設定して保存してください';
         renderModal();
         return;
@@ -329,22 +331,113 @@
       renderModal();
       try {
         const sep = url.includes('?') ? '&' : '?';
-        const res = await fetch(
-          url + sep + 'action=kakeiboReviewBatches&passcode=' + encodeURIComponent(pass) + '&owner=' + encodeURIComponent(owner),
-          { method: 'GET' }
-        );
-        const data = await res.json();
-        if (!data || (data.status !== 'ok' && !data.ok)) {
-          throw new Error((data && (data.message || data.error)) || '取得エラー');
+        const q = 'passcode=' + encodeURIComponent(pass) + '&owner=' + encodeURIComponent(owner);
+        const [revRes, ledRes] = await Promise.all([
+          fetch(url + sep + 'action=kakeiboReviewBatches&' + q, { method: 'GET' }),
+          fetch(url + sep + 'action=kakeiboPending&' + q, { method: 'GET' })
+        ]);
+        const revData = await revRes.json();
+        const ledData = await ledRes.json();
+        if (!revData || (revData.status !== 'ok' && !revData.ok)) {
+          throw new Error((revData && (revData.message || revData.error)) || '取得エラー');
         }
-        reviewBatches = Array.isArray(data.batches) ? data.batches : [];
+        reviewBatches = Array.isArray(revData.batches) ? revData.batches : [];
+        const store = getKakeiStore() || { transactions: [] };
+        const existingIds = new Set((store.transactions || []).map(function (t) { return t.id; }));
+        pendingLedgerTxs = (ledData && Array.isArray(ledData.kakeiFlowTransactions))
+          ? ledData.kakeiFlowTransactions.filter(function (t) { return t.amount !== 0 && !existingIds.has(t.id); })
+          : [];
+
         const who = owner === 'yuto' ? 'ゆうと' : 'さや';
-        statusMessage = reviewBatches.length > 0
-          ? '👤 ' + who + ' の確認待ちレシートが ' + reviewBatches.length + ' 件あります'
+        const totalPending = reviewBatches.length + (pendingLedgerTxs.length > 0 ? 1 : 0);
+        statusMessage = totalPending > 0
+          ? '👤 ' + who + ' の未反映レシートがあります（確認待ち ' + reviewBatches.length + '件' + (pendingLedgerTxs.length > 0 ? ' / 確定済未取込 ' + pendingLedgerTxs.length + '件' : '') + '）'
           : '👤 ' + who + ' の未確認レシートはありません（最新の状態です）';
         renderModal();
       } catch (err) {
         statusMessage = '⚠️ 取得エラー: ' + err.message;
+        renderModal();
+      }
+    }
+
+    async function handleImportPendingLedger() {
+      if (pendingLedgerTxs.length === 0 || isBusy) return;
+      const store = getKakeiStore();
+      if (!store || !Array.isArray(store.transactions)) {
+        alert('KakeiFlowのデータストアが見つかりません。');
+        return;
+      }
+      isBusy = true;
+      renderModal();
+      try {
+        const existingIds = new Set(store.transactions.map(function (t) { return t.id; }));
+        let accounts = Array.isArray(store.accounts) ? store.accounts.slice() : [];
+        const fallbackAcc =
+          accounts.find(function (a) { return a.id === 'acc-cash-wallet'; }) ||
+          accounts.find(function (a) { return a.type !== 'reserve'; }) ||
+          accounts[0];
+        const fallbackAccId = fallbackAcc ? fallbackAcc.id : '';
+        const addedTxs = [];
+
+        pendingLedgerTxs.forEach(function (rawTx) {
+          if (existingIds.has(rawTx.id)) return;
+          let resolvedFromId = rawTx.fromAccountId || fallbackAccId;
+          if (!accounts.some(function (a) { return a.id === resolvedFromId; })) resolvedFromId = fallbackAccId;
+          let finalFromId = resolvedFromId;
+          let linkedTarget = undefined;
+          if (window.KFStore && typeof window.KFStore.findAutoMatchingReserve === 'function') {
+            const matchedRes = window.KFStore.findAutoMatchingReserve(accounts, rawTx.category, rawTx.subCategory || '', rawTx.description || '');
+            if (matchedRes && resolvedFromId !== matchedRes.id) {
+              finalFromId = matchedRes.id;
+              linkedTarget = resolvedFromId;
+            }
+          }
+          const tx = {
+            id: rawTx.id,
+            type: 'expense',
+            date: rawTx.date,
+            amount: rawTx.amount,
+            fromAccountId: finalFromId,
+            linkedBankAccountId: linkedTarget,
+            category: rawTx.category || 'その他・雑費',
+            subCategory: rawTx.subCategory || '',
+            minorCategory: '',
+            description: rawTx.description || rawTx.storeName || '',
+            source: 'ai',
+            createdAt: new Date().toISOString()
+          };
+          if (window.KFStore && typeof window.KFStore.applyTransactionToAccounts === 'function') {
+            accounts = window.KFStore.applyTransactionToAccounts(accounts, tx, 1);
+          }
+          addedTxs.push(tx);
+        });
+
+        if (addedTxs.length > 0) {
+          store.accounts = accounts;
+          store.transactions = addedTxs.concat(store.transactions);
+          saveKakeiStore(store);
+          window.dispatchEvent(new CustomEvent('kakeiflow:store-updated', { detail: { addedCount: addedTxs.length } }));
+        }
+
+        const s = getKakeiSettings();
+        const url = (s.receiptHubGasUrl || DEFAULT_RECEIPT_HUB_GAS_URL).trim();
+        await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+          body: JSON.stringify({
+            action: 'markKakeiboImported',
+            passcode: (s.receiptHubPasscode || '').trim(),
+            owner: (s.receiptHubOwner || '').trim(),
+            txIds: addedTxs.map(function (t) { return t.id; })
+          })
+        }).catch(function () {});
+
+        pendingLedgerTxs = [];
+        statusMessage = '✅ 確定済み明細 ' + addedTxs.length + ' 件を家計簿へ取り込みました！';
+      } catch (err) {
+        statusMessage = '⚠️ 取込エラー: ' + err.message;
+      } finally {
+        isBusy = false;
         renderModal();
       }
     }
@@ -563,7 +656,29 @@
       };
 
       const wrap = sheet.querySelector('#kf-review-batches-wrap');
-      if (reviewBatches.length === 0) {
+
+      // レシートまとめ登録側で先に確定済みの未取込明細がある場合も確実に取り込めるカードを表示
+      if (pendingLedgerTxs.length > 0) {
+        const ledCard = document.createElement('div');
+        ledCard.className = 'kfr-card';
+        ledCard.style.cssText = 'background:#F0FDF4;border:2px solid #86EFAC;';
+        const accMap = {};
+        usableAccounts.forEach(function (a) { accMap[a.id] = (a.icon ? a.icon + ' ' : '') + a.name; });
+        const listHtml = pendingLedgerTxs.slice(0, 15).map(function (t) {
+          return '<div style="display:flex;justify-content:space-between;gap:6px;font-size:11px;padding:4px 0;border-bottom:1px dashed rgba(0,0,0,0.08);">' +
+            '<div style="word-break:break-word;"><strong>' + escapeHtml(t.date) + '</strong> ' + escapeHtml(t.description || t.storeName) + ' [' + escapeHtml(t.category) + ' / ' + escapeHtml(accMap[t.fromAccountId] || '現金') + ']</div>' +
+            '<div style="font-weight:900;flex-shrink:0;">¥' + Number(t.amount).toLocaleString() + '</div>' +
+          '</div>';
+        }).join('');
+        ledCard.innerHTML =
+          '<div style="font-size:12px;font-weight:900;color:#065F46;margin-bottom:6px;">📥 レシートアプリで確定済みの未取込明細（' + pendingLedgerTxs.length + '件）</div>' +
+          '<div style="background:rgba(255,255,255,0.85);border-radius:8px;padding:6px 8px;margin-bottom:8px;">' + listHtml + '</div>' +
+          '<button type="button" id="kf-import-ledger-btn" class="kfr-btn kfr-btn-success" style="width:100%;" ' + (isBusy ? 'disabled' : '') + '>📥 ' + pendingLedgerTxs.length + '件を家計簿へ一括取り込み</button>';
+        ledCard.querySelector('#kf-import-ledger-btn').onclick = handleImportPendingLedger;
+        wrap.appendChild(ledCard);
+      }
+
+      if (reviewBatches.length === 0 && pendingLedgerTxs.length === 0) {
         const empty = document.createElement('div');
         empty.className = 'kfr-card';
         empty.style.cssText = 'text-align:center;color:#64748B;font-size:12px;font-weight:700;padding:20px;';
