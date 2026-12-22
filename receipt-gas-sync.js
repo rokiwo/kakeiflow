@@ -617,7 +617,7 @@
       sheet.innerHTML =
         '<div class="kfr-head">' +
           '<div>' +
-            '<h3 class="kfr-title">🧾 未確認レシート（家計簿反映）</h3>' +
+            '<h3 class="kfr-title">🧾 未確認レシート（家計簿反映） <span style="font-size:11px;font-weight:800;color:#2563EB;">v7.0.0</span></h3>' +
             '<p class="kfr-sub">自分のレシートだけ表示・引き落とし先と税込合計を確認して反映</p>' +
           '</div>' +
           '<button id="kf-gas-close-btn" class="kfr-close" type="button">✕</button>' +
