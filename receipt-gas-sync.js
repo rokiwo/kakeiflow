@@ -148,11 +148,20 @@
       const s = getKakeiSettings();
       const url = (s.receiptHubGasUrl || DEFAULT_RECEIPT_HUB_GAS_URL).trim();
       const pass = (s.receiptHubPasscode || DEFAULT_RECEIPT_HUB_PASSCODE).trim();
+      const owner = (s.receiptHubOwner || '').trim();
       const hubBox = document.getElementById('kf-hub-status-msg');
-      if (hubBox) hubBox.textContent = '🔄 レシートまとめ登録から確定済み明細を確認中...';
+      if (!owner) {
+        lastReceiptHubData = null;
+        if (hubBox) hubBox.textContent = '👤 下で利用者（ゆうと／さや）を選んで保存してください（自分の分だけ表示されます）';
+        return;
+      }
+      if (hubBox) hubBox.textContent = '🔄 自分宛ての確定済みレシート明細を確認中...';
       try {
         const sep = url.includes('?') ? '&' : '?';
-        const res = await fetch(url + sep + 'action=kakeiboPending&passcode=' + encodeURIComponent(pass), { method: 'GET' });
+        const res = await fetch(
+          url + sep + 'action=kakeiboPending&passcode=' + encodeURIComponent(pass) + '&owner=' + encodeURIComponent(owner),
+          { method: 'GET' }
+        );
         const data = await res.json();
         if (!data || (data.status !== 'ok' && !data.ok)) {
           throw new Error((data && (data.message || data.error)) || '取得エラー');
@@ -236,12 +245,14 @@
         const s = getKakeiSettings();
         const url = (s.receiptHubGasUrl || DEFAULT_RECEIPT_HUB_GAS_URL).trim();
         const pass = (s.receiptHubPasscode || DEFAULT_RECEIPT_HUB_PASSCODE).trim();
+        const owner = (s.receiptHubOwner || '').trim();
         await fetch(url, {
           method: 'POST',
           headers: { 'Content-Type': 'text/plain;charset=utf-8' },
           body: JSON.stringify({
             action: 'markKakeiboImported',
             passcode: pass,
+            owner: owner,
             txIds: addedTxs.map(function (t) { return t.id; })
           })
         });
@@ -593,8 +604,10 @@
               '<div>',
                 '<div style="font-size:13px;font-weight:900;color:#1E3A8A;">🧾 レシートまとめ登録からの確定済み明細</div>',
                 '<div id="kf-hub-status-msg" style="font-size:11px;color:#1D4ED8;margin-top:2px;font-weight:700;">',
-                  lastReceiptHubData
-                    ? ('未取り込み: ' + hubTxs.length + '件（引き落とし先・カテゴリ反映済み）')
+                  !s.receiptHubOwner
+                    ? '👤 下で利用者（ゆうと／さや）を選んで保存してください（自分の分だけ表示）'
+                    : lastReceiptHubData
+                    ? ('👤 ' + (s.receiptHubOwner === 'yuto' ? 'ゆうと' : 'さや') + 'の未取り込み: ' + hubTxs.length + '件（引き落とし先・カテゴリ反映済み）')
                     : '確認中...',
                 '</div>',
               '</div>',
@@ -607,8 +620,13 @@
               ? '<div style="margin-top:8px;background:rgba(255,255,255,0.85);border-radius:10px;padding:8px 10px;max-height:170px;overflow-y:auto;">' + hubPreviewHtml + '</div>'
               : '',
             '<div style="margin-top:8px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">',
-              '<input id="kf-hub-passcode-input" type="password" placeholder="レシピ帳と同じ合言葉" value="' + (s.receiptHubPasscode || '') + '" style="flex:1;min-width:140px;padding:6px 8px;border-radius:8px;border:1px solid #93C5FD;font-size:11px;background:#fff;" />',
-              '<button id="kf-hub-save-pass-btn" type="button" style="background:#1E40AF;color:#fff;border:none;border-radius:8px;padding:6px 10px;font-size:11px;font-weight:800;cursor:pointer;">合言葉を保存して再読込</button>',
+              '<select id="kf-hub-owner-select" style="padding:6px 8px;border-radius:8px;border:1px solid #93C5FD;font-size:11px;font-weight:800;background:#fff;color:#0F172A;">',
+                '<option value="">👤 利用者を選択</option>',
+                '<option value="yuto"' + (s.receiptHubOwner === 'yuto' ? ' selected' : '') + '>👤 ゆうと</option>',
+                '<option value="saya"' + (s.receiptHubOwner === 'saya' ? ' selected' : '') + '>👤 さや</option>',
+              '</select>',
+              '<input id="kf-hub-passcode-input" type="password" placeholder="レシピ帳と同じ合言葉" value="' + (s.receiptHubPasscode || '') + '" style="flex:1;min-width:120px;padding:6px 8px;border-radius:8px;border:1px solid #93C5FD;font-size:11px;background:#fff;" />',
+              '<button id="kf-hub-save-pass-btn" type="button" style="background:#1E40AF;color:#fff;border:none;border-radius:8px;padding:6px 10px;font-size:11px;font-weight:800;cursor:pointer;">保存して再読込</button>',
             '</div>',
           '</div>',
 
@@ -743,8 +761,9 @@
       const hubSavePassBtn = document.getElementById('kf-hub-save-pass-btn');
       if (hubSavePassBtn) {
         hubSavePassBtn.onclick = function () {
+          const ownerVal = (document.getElementById('kf-hub-owner-select').value || '').trim();
           const v = (document.getElementById('kf-hub-passcode-input').value || '').trim();
-          saveKakeiSettings({ receiptHubPasscode: v });
+          saveKakeiSettings({ receiptHubOwner: ownerVal, receiptHubPasscode: v });
           fetchReceiptHubPending();
         };
       }
