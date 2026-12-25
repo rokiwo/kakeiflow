@@ -64,6 +64,15 @@ button, input, select, textarea {
   min-width: 0;
 }
 
+/* iPhone (iOS Safari / PWA) 自動ズーム防止 */
+@supports (-webkit-touch-callout: none) {
+  input:not([type="checkbox"]):not([type="radio"]),
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
+}
+
 .num {
   font-variant-numeric: tabular-nums;
   letter-spacing: -0.02em;
