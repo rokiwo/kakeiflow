@@ -1126,4 +1126,75 @@ function createMockStorage(initial = {}) {
   console.log('PASS [21]: UIカスタム（NISA/iDeCo/ローン表示切替）＆デフォルト支払い設定の保存・バックアップ復元');
 }
 
+// =========================================================================
+// 22. Dual Credit Card Adjustment (BOTH 確定分 & 今月分 editable even after paymentDate!)
+// =========================================================================
+{
+  const today = '2026-12-26';
+  let store = {
+    accounts: [
+      { id: 'bank-1', name: 'みなと銀行', type: 'bank', balance: 200000 },
+      {
+        id: 'card-1',
+        name: '三井住友カード',
+        type: 'credit_card',
+        balance: 0,
+        linkedBankAccountId: 'bank-1',
+        closingDay: 31,
+        paymentMonthOffset: 1,
+        paymentDay: 10,
+        settledCycles: []
+      }
+    ],
+    transactions: [
+      { id: 'tx-dec', type: 'expense', date: '2026-12-15', amount: 12000, fromAccountId: 'card-1' }
+    ],
+    cardSettlements: []
+  };
+
+  // On 2026-12-26, lastClosedCycle is 2026-11-30 (paymentDate 2026-12-10 <= today)
+  const curSum = CardBilling.getCardSummary(store.accounts[1], store.transactions, today);
+  assert.equal(curSum.closedTotalAmount, 0);
+  assert.equal(curSum.postClosingAmount, 12000);
+
+  // User adjusts BOTH 確定分 -> ¥35,000 AND 今月分 -> ¥18,000 on 2026-12-26
+  const card = store.accounts[1];
+  card.settledCycles.push(curSum.lastClosedCycle.cycleKey); // paymentDate <= today: keep in billedGroups
+  store.transactions.unshift({
+    id: 'adj-closed',
+    type: 'expense',
+    date: curSum.lastClosedCycle.closingDate,
+    amount: 35000,
+    fromAccountId: 'card-1',
+    excludeFromBudget: true
+  });
+  store.transactions.unshift({
+    id: 'adj-post',
+    type: 'expense',
+    date: today,
+    amount: 6000,
+    fromAccountId: 'card-1',
+    excludeFromBudget: true
+  });
+
+  // Auto processCardWithdrawals must NOT wipe out the newly edited 確定分 immediately on save!
+  const afterSave = CardBilling.processCardWithdrawals(store, today);
+  assert.equal(afterSave.settlements.length, 0, 'Must not auto-withdraw immediately on save');
+  const sumAfterSave = CardBilling.getCardSummary(afterSave.store.accounts[1], afterSave.store.transactions, today);
+  assert.equal(sumAfterSave.closedTotalAmount, 35000, '確定分 must show exact ¥35,000');
+  assert.equal(sumAfterSave.postClosingAmount, 18000, '今月分 must show exact ¥18,000');
+  assert.equal(afterSave.store.accounts[0].balance, 200000, 'Bank balance untouched until settled');
+
+  // Manual settle withdraws ONLY 確定分 (¥35,000) and preserves 今月分 (¥18,000)
+  const manualSettled = CardBilling.processCardWithdrawals(afterSave.store, today, { manualCardId: 'card-1' });
+  assert.equal(manualSettled.settlements.length, 1);
+  assert.equal(manualSettled.settlements[0].amount, 35000);
+  assert.equal(manualSettled.store.accounts[0].balance, 165000);
+  const sumAfterManual = CardBilling.getCardSummary(manualSettled.store.accounts[1], manualSettled.store.transactions, today);
+  assert.equal(sumAfterManual.closedTotalAmount, 0);
+  assert.equal(sumAfterManual.postClosingAmount, 18000);
+
+  console.log('PASS [22]: クレカ請求額修正（引落日後でも確定分・今月分の両方を同時修正＆手動引落精算）');
+}
+
 console.log('\nALL TESTS PASSED!');
