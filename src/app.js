@@ -485,15 +485,53 @@
     return StoreAPI.findAutoMatchingReserve(state.store.accounts, category, subCategory, description);
   }
 
+  const DEFAULT_SUMMARY_ORDER = ['hero', 'budget', 'banks', 'cards', 'invest', 'loans', 'recent'];
+  const DEFAULT_SUMMARY_OPEN = {
+    hero: true,
+    budget: true,
+    banks: false,
+    cards: false,
+    invest: false,
+    loans: false,
+    recent: false
+  };
+
+  function getNormalizedSummaryOrder(rawOrder) {
+    const base = Array.isArray(rawOrder) ? rawOrder.filter(function (k) { return DEFAULT_SUMMARY_ORDER.indexOf(k) !== -1; }) : [];
+    const seen = {};
+    const out = [];
+    base.forEach(function (k) {
+      if (!seen[k]) { seen[k] = true; out.push(k); }
+    });
+    DEFAULT_SUMMARY_ORDER.forEach(function (k) {
+      if (!seen[k]) { seen[k] = true; out.push(k); }
+    });
+    return out;
+  }
+
   function getUiPrefs() {
     const p = (state.settings && state.settings.uiPrefs) || {};
+    const rawOpen = (p.summaryOpen && typeof p.summaryOpen === 'object') ? p.summaryOpen : {};
+    const summaryOpen = {};
+    DEFAULT_SUMMARY_ORDER.forEach(function (k) {
+      summaryOpen[k] = typeof rawOpen[k] === 'boolean' ? rawOpen[k] : DEFAULT_SUMMARY_OPEN[k];
+    });
     return {
       showNisa: p.showNisa !== false,
       showIdeco: p.showIdeco !== false,
       showLoans: p.showLoans !== false,
       showReserves: p.showReserves !== false,
-      showVoiceInput: p.showVoiceInput !== false
+      showVoiceInput: p.showVoiceInput !== false,
+      summaryOrder: getNormalizedSummaryOrder(p.summaryOrder),
+      summaryOpen: summaryOpen
     };
+  }
+
+  function saveSummaryUiPrefs(partial, toastMsg) {
+    const curUi = getUiPrefs();
+    const nextUi = Object.assign({}, curUi, partial);
+    const nextSettings = Object.assign({}, state.settings, { uiPrefs: nextUi });
+    commitSettings(nextSettings, toastMsg || '');
   }
 
   function getDefaultFromAccountId() {
@@ -673,45 +711,57 @@
         '</div>';
     }
 
+    // サマリー用アコーディオン管理（全セクション開閉記憶＋順番自由変更）
+    const isReordering = Boolean(state.summaryReorderMode);
+    const sectionsMap = {};
+
     // 2. Hero Card (銀行口座合計 ＋ NISA合計 ※iDeCoは含めない / NISA非表示時は銀行合計のみ)
-    html +=
-      '<section class="kf-card-hero">' +
-        '<div class="kf-hero-label">' +
-          '<span>' + (ui.showNisa ? '💰 合計残高（銀行＋NISA）' : '💰 合計残高（銀行口座）') + '</span>' +
-          '<button type="button" class="kf-link-btn" style="color:#FDBA74;" data-action="go-accounts" data-sub="banks">口座管理 ›</button>' +
-        '</div>' +
-        '<div class="kf-hero-amount num">' + yen(heroTotal) + '</div>' +
-        '<div style="font-size:11.5px;color:rgba(255,255,255,0.78);margin-top:4px;" class="num">' +
-          (ui.showNisa
-            ? '🏦 銀行 ' + yen(bankTotal) + ' ＋ 📈 NISA ' + yen(inv.nisaTotal.value) + (ui.showIdeco ? '（iDeCoは別枠）' : '')
-            : '🏦 銀行口座（' + banks.length + '口座）の合計残高') +
-        '</div>' +
-        (state.store.aggregationStartDate
-          ? '<div style="margin-top:8px;">' +
-              '<button type="button" data-action="open-modal" data-modal="start-date" style="background:rgba(255,255,255,0.14);border:1px solid rgba(255,255,255,0.22);color:#FDE68A;border-radius:999px;padding:3px 10px;font-size:11px;font-weight:800;cursor:pointer;">🗓️ 集計開始：' + esc(state.store.aggregationStartDate.replace(/-/g, '/')) + '〜</button>' +
-            '</div>'
-          : '') +
-        '<div class="kf-hero-grid">' +
-          '<div>' +
-            '<div class="kf-hero-stat-label">今月の支出</div>' +
-            '<div class="kf-hero-stat-val num">' + yen(monthStats.totalExpense) + '</div>' +
+    sectionsMap.hero = {
+      key: 'hero',
+      isHero: true,
+      title: ui.showNisa ? '💰 合計残高（銀行＋NISA）' : '💰 合計残高（銀行口座）',
+      summaryText: yen(heroTotal),
+      bodyHtml:
+        '<div class="kf-hero-acc-body">' +
+          '<div class="kf-hero-label" style="margin-bottom:2px;">' +
+            '<span style="font-size:11.5px;opacity:0.85;">' +
+              (ui.showNisa
+                ? '🏦 銀行 ' + yen(bankTotal) + ' ＋ 📈 NISA ' + yen(inv.nisaTotal.value) + (ui.showIdeco ? '（iDeCo別枠）' : '')
+                : '🏦 銀行口座（' + banks.length + '口座）の合計残高') +
+            '</span>' +
+            '<button type="button" class="kf-link-btn" style="color:#FDBA74;" data-action="go-accounts" data-sub="banks">口座管理 ›</button>' +
           '</div>' +
-          '<div>' +
-            '<div class="kf-hero-stat-label">うち固定費</div>' +
-            '<div class="kf-hero-stat-val num">' + yen(monthStats.fixedExpense) + '</div>' +
+          '<div class="kf-hero-amount num">' + yen(heroTotal) + '</div>' +
+          (state.store.aggregationStartDate
+            ? '<div style="margin-top:8px;">' +
+                '<button type="button" data-action="open-modal" data-modal="start-date" style="background:rgba(255,255,255,0.14);border:1px solid rgba(255,255,255,0.22);color:#FDE68A;border-radius:999px;padding:3px 10px;font-size:11px;font-weight:800;cursor:pointer;">🗓️ 集計開始：' + esc(state.store.aggregationStartDate.replace(/-/g, '/')) + '〜</button>' +
+              '</div>'
+            : '') +
+          '<div class="kf-hero-grid">' +
+            '<div>' +
+              '<div class="kf-hero-stat-label">今月の支出</div>' +
+              '<div class="kf-hero-stat-val num">' + yen(monthStats.totalExpense) + '</div>' +
+            '</div>' +
+            '<div>' +
+              '<div class="kf-hero-stat-label">うち固定費</div>' +
+              '<div class="kf-hero-stat-val num">' + yen(monthStats.fixedExpense) + '</div>' +
+            '</div>' +
+            '<div>' +
+              '<div class="kf-hero-stat-label">カード確定引落</div>' +
+              '<div class="kf-hero-stat-val num" style="color:#FDBA74;">' + yen(totalCardClosed) + '</div>' +
+            '</div>' +
           '</div>' +
-          '<div>' +
-            '<div class="kf-hero-stat-label">カード確定引落</div>' +
-            '<div class="kf-hero-stat-val num" style="color:#FDBA74;">' + yen(totalCardClosed) + '</div>' +
-          '</div>' +
-        '</div>' +
-      '</section>';
+        '</div>'
+    };
 
     // 3. Bank Accounts Quick Card
-    html +=
-      '<section class="kf-card">' +
-        '<div class="kf-sec-head">' +
-          '<div class="kf-sec-title">🏦 銀行口座</div>' +
+    sectionsMap.banks = {
+      key: 'banks',
+      title: '🏦 銀行口座',
+      summaryText: yen(bankTotal),
+      bodyHtml:
+        '<div class="kf-acc-sub-actions">' +
+          '<span class="kf-row-sub">' + banks.length + '口座</span>' +
           '<button type="button" class="kf-link-btn" data-action="open-account-modal" data-acctype="bank">＋ 口座追加</button>' +
         '</div>' +
         '<div class="kf-list">' +
@@ -733,14 +783,17 @@
                   '</button>'
                 );
               }).join('')) +
-        '</div>' +
-      '</section>';
+        '</div>'
+    };
 
     // 4. Credit Cards Summary Card
-    html +=
-      '<section class="kf-card">' +
-        '<div class="kf-sec-head">' +
-          '<div class="kf-sec-title">💳 クレジットカード</div>' +
+    sectionsMap.cards = {
+      key: 'cards',
+      title: '💳 クレジットカード',
+      summaryText: '確定 ' + yen(totalCardClosed),
+      bodyHtml:
+        '<div class="kf-acc-sub-actions">' +
+          '<span class="kf-row-sub">' + cardSummaries.length + '枚登録</span>' +
           '<button type="button" class="kf-link-btn" data-action="go-accounts" data-sub="cards">カード管理 ›</button>' +
         '</div>' +
         '<div class="kf-list">' +
@@ -772,8 +825,8 @@
         '</div>' +
         (totalCardPost > 0
           ? '<div class="kf-row-sub kf-mt-8" style="text-align:right;">※ 引き落とし時は「締め日までの確定分」のみリセットされます</div>'
-          : '') +
-      '</section>';
+          : '')
+    };
 
     // 5. NISA / iDeCo / Reserve Summary Card (respects uiPrefs)
     if (ui.showNisa || ui.showIdeco || ui.showReserves) {
@@ -786,11 +839,15 @@
       if (ui.showReserves) titleParts.push('積立');
       const secIcon = ui.showNisa ? '📈' : (ui.showIdeco ? '🛡️' : '🐖');
       const hasBothInv = ui.showNisa && ui.showIdeco;
+      const investSumVal = (ui.showNisa ? inv.nisaTotal.value : 0) + (ui.showIdeco ? inv.idecoTotal.value : 0) + (ui.showReserves ? otherReserveTotal : 0);
 
-      html +=
-        '<section class="kf-card">' +
-          '<div class="kf-sec-head">' +
-            '<div class="kf-sec-title">' + secIcon + ' ' + titleParts.join('・') + '</div>' +
+      sectionsMap.invest = {
+        key: 'invest',
+        title: secIcon + ' ' + titleParts.join('・'),
+        summaryText: yen(investSumVal),
+        bodyHtml:
+          '<div class="kf-acc-sub-actions">' +
+            '<span class="kf-row-sub">資産・積立内訳</span>' +
             '<button type="button" class="kf-link-btn" data-action="go-accounts" data-sub="invest">' + (ui.showNisa || ui.showIdeco ? '詳細・チャート ›' : '積立管理 ›') + '</button>' +
           '</div>' +
           (ui.showNisa || ui.showIdeco
@@ -816,20 +873,25 @@
                 '<span class="kf-row-sub">🐖 その他積立口座（' + reserves.length + '件）</span>' +
                 '<span class="num" style="font-weight:800;color:var(--navy);">' + yen(otherReserveTotal) + '</span>' +
               '</div>'
-            : '') +
-        '</section>';
+            : '')
+      };
     }
 
     // 5b. Compact Loan Summary Card on Home (if enabled & configured)
-    if (ui.showLoans && loanSummary.items.some(function (it) { return it.loan.isConfigured; })) {
-      html +=
-        '<section class="kf-card">' +
-          '<div class="kf-sec-head">' +
-            '<div class="kf-sec-title">🏠 ローン残高</div>' +
+    const configuredLoans = loanSummary.items.filter(function (it) { return it.loan.isConfigured; });
+    if (ui.showLoans && configuredLoans.length > 0) {
+      const totalLoanRem = configuredLoans.reduce(function (s, it) { return s + (Number(it.remaining) || 0); }, 0);
+      sectionsMap.loans = {
+        key: 'loans',
+        title: '🏠 ローン残高',
+        summaryText: '残 ' + yen(totalLoanRem),
+        bodyHtml:
+          '<div class="kf-acc-sub-actions">' +
+            '<span class="kf-row-sub">' + configuredLoans.length + '件</span>' +
             '<button type="button" class="kf-link-btn" data-action="go-accounts" data-sub="banks">管理・繰上返済 ›</button>' +
           '</div>' +
           '<div class="kf-list">' +
-            loanSummary.items.filter(function (it) { return it.loan.isConfigured; }).map(function (it) {
+            configuredLoans.map(function (it) {
               return (
                 '<button type="button" class="kf-row" data-action="go-accounts" data-sub="banks">' +
                   '<div class="kf-row-left">' +
@@ -843,39 +905,85 @@
                 '</button>'
               );
             }).join('') +
-          '</div>' +
-        '</section>';
+          '</div>'
+      };
     }
 
     // 6. Compact Variable Budget Bar (only if budget > 0)
     if (budget > 0) {
-      html +=
-        '<section class="kf-card">' +
-          '<div class="kf-flex-between">' +
-            '<div class="kf-sec-title">🎯 今月の変動費予算</div>' +
-            '<span class="num" style="font-size:12.5px;font-weight:800;">' +
-              yen(monthStats.variableExpense) + ' / ' + yen(budget) +
+      const remBudget = budget - monthStats.variableExpense;
+      sectionsMap.budget = {
+        key: 'budget',
+        title: '🎯 今月の変動費予算',
+        summaryText: (remBudget < 0 ? '超過 -' : '残 ') + yen(Math.abs(remBudget)),
+        bodyHtml:
+          '<div class="kf-flex-between" style="margin-bottom:6px;">' +
+            '<span class="kf-row-sub">' + (remBudget < 0 ? '予算超過' : '今月の予算残り') + '</span>' +
+            '<span class="num" style="font-size:13px;font-weight:900;color:' + budgetColor + ';">' +
+              yen(monthStats.variableExpense) + ' / ' + yen(budget) + '（' + budgetRatio + '%）' +
             '</span>' +
           '</div>' +
           '<div class="kf-progress-track">' +
             '<div class="kf-progress-fill" style="width:' + budgetRatio + '%;background:' + budgetColor + ';"></div>' +
-          '</div>' +
-        '</section>';
+          '</div>'
+      };
     }
 
     // 7. Recent 5 Transactions
-    html +=
-      '<section class="kf-card">' +
-        '<div class="kf-sec-head">' +
-          '<div class="kf-sec-title">🧾 最近の明細</div>' +
+    sectionsMap.recent = {
+      key: 'recent',
+      title: '🧾 最近の明細',
+      summaryText: recentTxs.length + '件',
+      bodyHtml:
+        '<div class="kf-acc-sub-actions">' +
+          '<span class="kf-row-sub">直近の取引</span>' +
           '<button type="button" class="kf-link-btn" data-action="go-tab" data-tab="ledger">すべて見る ›</button>' +
         '</div>' +
         '<div class="kf-list">' +
           (recentTxs.length === 0
             ? '<div class="kf-empty">明細はまだありません</div>'
             : recentTxs.map(renderTxRow).join('')) +
+        '</div>'
+    };
+
+    const visibleKeys = ui.summaryOrder.filter(function (k) { return Boolean(sectionsMap[k]); });
+
+    // サマリー上部の操作バー（順番変更・全開・全閉）
+    html +=
+      '<div class="kf-sum-bar">' +
+        '<button type="button" class="kf-sum-bar-btn ' + (isReordering ? 'active' : '') + '" data-action="toggle-summary-reorder">' +
+          (isReordering ? '✓ 並び替え完了' : '⇅ 表示順を変更') +
+        '</button>' +
+        '<div class="kf-sum-bar-right">' +
+          '<button type="button" class="kf-sum-mini-btn" data-action="summary-expand-all">すべて開く</button>' +
+          '<button type="button" class="kf-sum-mini-btn" data-action="summary-collapse-all">すべて閉じる</button>' +
         '</div>' +
-      '</section>';
+      '</div>';
+
+    visibleKeys.forEach(function (key, idx) {
+      const sec = sectionsMap[key];
+      const isOpen = !isReordering && Boolean(ui.summaryOpen[key]);
+      const cardClass = sec.isHero ? 'kf-card-hero kf-acc-card kf-acc-hero' : 'kf-card kf-acc-card';
+      html +=
+        '<section class="' + cardClass + (isOpen ? ' is-open' : ' is-closed') + (isReordering ? ' is-reordering' : '') + '">' +
+          '<div class="kf-acc-head-row">' +
+            '<button type="button" class="kf-acc-head-btn" data-action="toggle-summary-acc" data-seckey="' + esc(key) + '" aria-expanded="' + (isOpen ? 'true' : 'false') + '">' +
+              '<span class="kf-acc-title">' + sec.title + '</span>' +
+              '<span class="kf-acc-meta-wrap">' +
+                '<span class="kf-acc-summary num">' + esc(sec.summaryText) + '</span>' +
+                (!isReordering ? '<span class="kf-acc-chev">' + (isOpen ? '▴' : '▾') + '</span>' : '') +
+              '</span>' +
+            '</button>' +
+            (isReordering
+              ? '<div class="kf-acc-order-btns">' +
+                  '<button type="button" class="kf-acc-move-btn" data-action="move-summary-sec" data-seckey="' + esc(key) + '" data-dir="-1" ' + (idx === 0 ? 'disabled' : '') + ' aria-label="上へ">▲</button>' +
+                  '<button type="button" class="kf-acc-move-btn" data-action="move-summary-sec" data-seckey="' + esc(key) + '" data-dir="1" ' + (idx === visibleKeys.length - 1 ? 'disabled' : '') + ' aria-label="下へ">▼</button>' +
+                '</div>'
+              : '') +
+          '</div>' +
+          (isOpen ? '<div class="kf-acc-body">' + sec.bodyHtml + '</div>' : '') +
+        '</section>';
+    });
 
     return html;
   }
@@ -4108,6 +4216,46 @@
       commitStore(res.store, '固定費以外の ' + res.removedCount + '件 をリセットしました');
     } else if (action === 'dismiss-starter-welcome') {
       commitSettings(Object.assign({}, state.settings, { starterWelcomeDismissed: true }));
+    } else if (action === 'toggle-summary-acc') {
+      if (state.summaryReorderMode) return;
+      const secKey = btn.getAttribute('data-seckey');
+      if (!secKey) return;
+      const curUi = getUiPrefs();
+      const nextOpen = Object.assign({}, curUi.summaryOpen);
+      nextOpen[secKey] = !curUi.summaryOpen[secKey];
+      saveSummaryUiPrefs({ summaryOpen: nextOpen });
+    } else if (action === 'toggle-summary-reorder') {
+      state.summaryReorderMode = !state.summaryReorderMode;
+      render();
+    } else if (action === 'summary-expand-all') {
+      const nextOpen = {};
+      DEFAULT_SUMMARY_ORDER.forEach(function (k) { nextOpen[k] = true; });
+      state.summaryReorderMode = false;
+      saveSummaryUiPrefs({ summaryOpen: nextOpen });
+    } else if (action === 'summary-collapse-all') {
+      const nextOpen = {};
+      DEFAULT_SUMMARY_ORDER.forEach(function (k) { nextOpen[k] = false; });
+      state.summaryReorderMode = false;
+      saveSummaryUiPrefs({ summaryOpen: nextOpen });
+    } else if (action === 'move-summary-sec') {
+      const secKey = btn.getAttribute('data-seckey');
+      const dir = Number(btn.getAttribute('data-dir')) || 0;
+      if (!secKey || !dir) return;
+      const curUi = getUiPrefs();
+      const order = curUi.summaryOrder.slice();
+      // 現在画面に表示されている項目同士で直感的に入れ替え
+      const domButtons = Array.from(document.querySelectorAll('.kf-acc-head-btn[data-seckey]'));
+      const visKeys = domButtons.map(function (el) { return el.getAttribute('data-seckey'); }).filter(Boolean);
+      const visIdx = visKeys.indexOf(secKey);
+      const swapIdx = visIdx + dir;
+      if (visIdx < 0 || swapIdx < 0 || swapIdx >= visKeys.length) return;
+      const otherKey = visKeys[swapIdx];
+      const a = order.indexOf(secKey);
+      const b = order.indexOf(otherKey);
+      if (a < 0 || b < 0) return;
+      order[a] = otherKey;
+      order[b] = secKey;
+      saveSummaryUiPrefs({ summaryOrder: order });
     } else if (action === 'restore-auto-backup') {
       const bakId = btn.getAttribute('data-bakid');
       const list = StoreAPI.listAutoBackups();
@@ -4821,13 +4969,14 @@
       const fd = new FormData(form);
       const nextDefFrom = String(fd.get('defaultFromAccountId') || '');
       const nextDefTo = String(fd.get('defaultToAccountId') || '');
-      const nextUiPrefs = {
+      const curUi = getUiPrefs();
+      const nextUiPrefs = Object.assign({}, curUi, {
         showNisa: fd.get('showNisa') === 'on',
         showIdeco: fd.get('showIdeco') === 'on',
         showLoans: fd.get('showLoans') === 'on',
         showReserves: fd.get('showReserves') === 'on',
         showVoiceInput: fd.get('showVoiceInput') === 'on'
-      };
+      });
       const nextSettings = Object.assign({}, state.settings, {
         defaultFromAccountId: nextDefFrom,
         defaultToAccountId: nextDefTo,

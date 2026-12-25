@@ -1252,3 +1252,180 @@ details.kf-details[open] summary::after {
 .text-amber { color: var(--amber); }
 .text-sky { color: var(--sky); }
 .text-muted { color: var(--text-muted); }
+
+/* Summary Accordion & Reorder Controls */
+.kf-sum-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.kf-sum-bar-btn {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--navy);
+  font-size: 12px;
+  font-weight: 800;
+  padding: 6px 11px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.kf-sum-bar-btn.active {
+  background: var(--navy);
+  border-color: var(--navy);
+  color: #FFFFFF;
+}
+
+.kf-sum-bar-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.kf-sum-mini-btn {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-sub);
+  font-size: 11px;
+  font-weight: 800;
+  padding: 5px 9px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.kf-acc-card {
+  padding: 0 !important;
+  overflow: hidden;
+}
+
+.kf-acc-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.kf-acc-head-btn {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 13px 14px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+  font-family: inherit;
+}
+
+.kf-acc-title {
+  font-size: 13.5px;
+  font-weight: 900;
+  color: var(--navy);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kf-acc-hero .kf-acc-title {
+  color: #FFFFFF;
+}
+
+.kf-acc-meta-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.kf-acc-summary {
+  font-size: 13px;
+  font-weight: 900;
+  color: var(--navy);
+  white-space: nowrap;
+}
+
+.kf-acc-hero .kf-acc-summary {
+  color: #FDBA74;
+}
+
+.kf-acc-chev {
+  font-size: 13px;
+  font-weight: 900;
+  color: var(--text-muted);
+  line-height: 1;
+}
+
+.kf-acc-hero .kf-acc-chev {
+  color: rgba(255, 255, 255, 0.8);
+}
+
+.kf-acc-body {
+  padding: 0 14px 14px;
+  border-top: 1px solid rgba(203, 213, 225, 0.45);
+}
+
+.kf-acc-hero .kf-acc-body {
+  border-top-color: rgba(255, 255, 255, 0.16);
+}
+
+.kf-hero-acc-body {
+  padding-top: 10px;
+}
+
+.kf-acc-sub-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 0 6px;
+}
+
+.kf-acc-order-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding-right: 10px;
+  flex-shrink: 0;
+}
+
+.kf-acc-move-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--surface-soft);
+  color: var(--navy);
+  font-size: 11px;
+  font-weight: 900;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.kf-acc-hero .kf-acc-move-btn {
+  background: rgba(255, 255, 255, 0.16);
+  border-color: rgba(255, 255, 255, 0.3);
+  color: #FFFFFF;
+}
+
+.kf-acc-move-btn:disabled {
+  opacity: 0.32;
+  cursor: not-allowed;
+}
+
+.kf-acc-card.is-reordering {
+  border-style: dashed;
+}
