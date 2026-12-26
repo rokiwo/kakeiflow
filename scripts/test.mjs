@@ -1197,4 +1197,110 @@ function createMockStorage(initial = {}) {
   console.log('PASS [22]: クレカ請求額修正（引落日後でも確定分・今月分の両方を同時修正＆手動引落精算）');
 }
 
+// =========================================================================
+// 23. 12-Month Continuous Rollover Stress Test (当月→確定→自動引落×12か月・二重引落ゼロ保証)
+// =========================================================================
+{
+  let store = {
+    accounts: [
+      { id: 'bank-minato', name: 'みなと銀行', type: 'bank', balance: 2000000 },
+      {
+        id: 'card-main',
+        name: 'メインカード',
+        type: 'credit_card',
+        balance: 0,
+        linkedBankAccountId: 'bank-minato',
+        closingDay: 31, // 月末締め（2/28・4/30・12/31自動調整）
+        paymentMonthOffset: 1,
+        paymentDay: 27, // 翌月27日自動引落
+        settledCycles: []
+      }
+    ],
+    transactions: [],
+    cardSettlements: []
+  };
+
+  let totalSpent = 0;
+  let totalWithdrawn = 0;
+  const monthlySpend = [10000, 15000, 20000, 12000, 18000, 25000, 11000, 14000, 16000, 22000, 19000, 30000];
+
+  for (let m = 1; m <= 12; m++) {
+    const ym = `2027-${String(m).padStart(2, '0')}`;
+    const spend = monthlySpend[m - 1];
+    totalSpent += spend;
+
+    // 1) 月中（10日）にカード利用
+    store.transactions.unshift({
+      id: `tx-m${m}`,
+      type: 'expense',
+      date: `${ym}-10`,
+      amount: spend,
+      fromAccountId: 'card-main'
+    });
+    store.accounts[1].balance += spend;
+
+    // 2) 引落日前日（26日）にアプリ起動 → 先月分が確定分に入っており、まだ引き落とされない！
+    const day26 = `${ym}-26`;
+    const beforePay = CardBilling.getCardSummary(store.accounts[1], store.transactions, day26);
+    if (m === 1) {
+      assert.equal(beforePay.closedTotalAmount, 0, '1/26はまだ先月確定分0');
+    } else {
+      assert.equal(beforePay.closedTotalAmount, monthlySpend[m - 2], `${day26}: 先月分が確定分へ正確に繰り上がり`);
+    }
+    assert.equal(beforePay.postClosingAmount, spend, `${day26}: 当月分が正確に集計`);
+    const run26 = CardBilling.processCardWithdrawals(store, day26);
+    assert.equal(run26.settlements.length, 0, `${day26}: 引落日前日に誤引落しない`);
+    store = run26.store;
+
+    // 3) 引落日当日（27日）にアプリを5回連続起動 → 先月分だけが正確に1回だけ自動引落！
+    const day27 = `${ym}-27`;
+    for (let openCount = 0; openCount < 5; openCount++) {
+      const run27 = CardBilling.processCardWithdrawals(store, day27);
+      if (m > 1 && openCount === 0) {
+        assert.equal(run27.settlements.length, 1, `${day27}: 先月分を1回だけ自動引落`);
+        assert.equal(run27.settlements[0].amount, monthlySpend[m - 2]);
+        totalWithdrawn += run27.settlements[0].amount;
+      } else {
+        assert.equal(run27.settlements.length, 0, `${day27} open#${openCount}: 二重引落ゼロ`);
+      }
+      store = run27.store;
+    }
+
+    // 4) 残高不変条件チェック：銀行残高＋カード未精算額が常に1円の誤差もなく一致
+    assert.equal(store.accounts[0].balance, 2000000 - totalWithdrawn, `${day27}: 銀行残高が1円単位で正確`);
+    assert.equal(store.accounts[1].balance, spend, `${day27}: 当月利用分が消えずにそのまま残る`);
+  }
+
+  // 翌年1/27に12月分（¥30,000）も自動引落されて全12か月完済！
+  const finalRes = CardBilling.processCardWithdrawals(store, '2028-01-27');
+  assert.equal(finalRes.settlements.length, 1);
+  assert.equal(finalRes.settlements[0].amount, 30000);
+  totalWithdrawn += 30000;
+  assert.equal(totalWithdrawn, totalSpent, '12か月累計引落額 === 12か月累計利用額');
+  assert.equal(finalRes.store.accounts[0].balance, 2000000 - totalSpent);
+  assert.equal(finalRes.store.accounts[1].balance, 0);
+  console.log('PASS [23]: 12か月連続ロールオーバー（月末2/28・4/30・12/31自動調整＆5連起動二重引落ゼロ）');
+}
+
+// =========================================================================
+// 24. Fixed Cost Idempotency (No Double Charge on Repeated Open)
+// =========================================================================
+{
+  let store = StoreAPI.createDefaultStore(new Date('2026-12-26T12:00:00'));
+  store.accounts[0].balance = 500000;
+  const jan1a = StoreAPI.runMonthlyRecurringRules(store, '2027-01-01');
+  assert.ok(jan1a.executedCount > 0);
+  const bankAfter1 = jan1a.store.accounts[0].balance;
+  const txCountAfter1 = jan1a.store.transactions.length;
+
+  // Re-running on same day & later in January must execute ZERO additional times
+  const jan1b = StoreAPI.runMonthlyRecurringRules(jan1a.store, '2027-01-01');
+  const jan15 = StoreAPI.runMonthlyRecurringRules(jan1b.store, '2027-01-15');
+  assert.equal(jan1b.executedCount, 0);
+  assert.equal(jan15.executedCount, 0);
+  assert.equal(jan15.store.accounts[0].balance, bankAfter1);
+  assert.equal(jan15.store.transactions.length, txCountAfter1);
+  console.log('PASS [24]: 固定費自動計上の冪等性（同月複数回起動でも二重計上ゼロ）');
+}
+
 console.log('\nALL TESTS PASSED!');
